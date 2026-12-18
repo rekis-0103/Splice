@@ -72,17 +72,17 @@ export function renderFrameToCanvas(
   timeMs: number,
   mediaElements?: MediaElementMap
 ): void {
-  // Deep studio canvas background
+  // Deep matte canvas background
   ctx.save();
-  ctx.fillStyle = '#05070a';
+  ctx.fillStyle = '#08080A';
   ctx.fillRect(0, 0, width, height);
 
   const activeItems = getActiveClipsAtTime(project, timeMs);
   const scaleFactor = width / (project.settings.width || 1920);
 
   if (activeItems.length === 0) {
-    // Subtle dark grid + empty indicator
-    ctx.strokeStyle = 'rgba(36, 42, 53, 0.4)';
+    // Subtle neutral dark grid + timecode
+    ctx.strokeStyle = 'rgba(39, 39, 44, 0.45)';
     ctx.lineWidth = 1;
     const step = Math.max(24, Math.round(width / 16));
     for (let x = step; x < width; x += step) {
@@ -97,7 +97,7 @@ export function renderFrameToCanvas(
       ctx.lineTo(width, y);
       ctx.stroke();
     }
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.35)';
+    ctx.fillStyle = 'rgba(158, 158, 168, 0.4)';
     ctx.font = `500 ${Math.max(12, Math.round(20 * scaleFactor))}px "JetBrains Mono", monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -129,27 +129,21 @@ export function renderFrameToCanvas(
     }
 
     if (!drewMedia) {
-      // High-contrast studio slate placeholder for clips without loaded HTMLMediaElement
-      const grad = ctx.createLinearGradient(0, 0, width, height);
-      grad.addColorStop(0, '#0f172a');
-      grad.addColorStop(0.5, '#131d31');
-      grad.addColorStop(1, '#0b1120');
-      ctx.fillStyle = grad;
+      // Neutral matte studio slate placeholder
+      ctx.fillStyle = '#151517';
       ctx.fillRect(0, 0, width, height);
 
-      // Accent frame
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+      ctx.strokeStyle = '#27272C';
       ctx.lineWidth = Math.max(1, 2 * scaleFactor);
       ctx.strokeRect(12 * scaleFactor, 12 * scaleFactor, width - 24 * scaleFactor, height - 24 * scaleFactor);
 
-      // Clip title & local timecode
-      ctx.fillStyle = '#e2e8f0';
+      ctx.fillStyle = '#EAEAEF';
       ctx.font = `600 ${Math.max(12, Math.round(32 * scaleFactor))}px Inter, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(clip.name, width / 2, height / 2 - 16 * scaleFactor);
 
-      ctx.fillStyle = '#38bdf8';
+      ctx.fillStyle = '#9E9EA8';
       ctx.font = `500 ${Math.max(10, Math.round(18 * scaleFactor))}px "JetBrains Mono", monospace`;
       ctx.fillText(
         `CLIP ${formatTimecode(clipLocalMs)} / ${formatTimecode(getClipDurationMs(clip))}`,
@@ -374,7 +368,7 @@ export async function captureStoryboardAsBase64(
     throw new Error('Could not initialize storyboard canvas context');
   }
 
-  ctx.fillStyle = '#0b0d10';
+  ctx.fillStyle = '#0E0E10';
   ctx.fillRect(0, 0, totalW, totalH);
 
   const tileCanvas = document.createElement('canvas');
@@ -406,7 +400,7 @@ export async function captureStoryboardAsBase64(
     ctx.drawImage(tileCanvas, x, y, tw, th);
 
     // Tile border
-    ctx.strokeStyle = '#242a35';
+    ctx.strokeStyle = '#27272C';
     ctx.lineWidth = 1;
     ctx.strokeRect(x + 0.5, y + 0.5, tw - 1, th - 1);
 
@@ -414,10 +408,10 @@ export async function captureStoryboardAsBase64(
     const label = `#${i + 1}  ${formatTimecode(tMs)}`;
     ctx.font = '600 11px "JetBrains Mono", monospace';
     const textW = ctx.measureText(label).width;
-    ctx.fillStyle = 'rgba(11, 13, 16, 0.85)';
-    drawRoundedRect(ctx, x + 6, y + 6, textW + 14, 20, 4);
+    ctx.fillStyle = 'rgba(14, 14, 16, 0.88)';
+    drawRoundedRect(ctx, x + 6, y + 6, textW + 14, 20, 3);
     ctx.fill();
-    ctx.fillStyle = '#38bdf8';
+    ctx.fillStyle = '#EAEAEF';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillText(label, x + 13, y + 16);

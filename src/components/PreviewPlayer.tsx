@@ -40,7 +40,6 @@ export const PreviewPlayer: React.FC = () => {
     const pool = mediaElementsRef.current;
     const currentIds = new Set(project.assets.map((a) => a.id));
 
-    // Remove unused elements
     for (const [id, el] of pool.entries()) {
       if (!currentIds.has(id)) {
         if (el instanceof HTMLVideoElement) {
@@ -51,7 +50,6 @@ export const PreviewPlayer: React.FC = () => {
       }
     }
 
-    // Create elements for new assets
     for (const asset of project.assets) {
       if (pool.has(asset.id)) continue;
       resolveMediaSrc(asset.proxyPath || asset.path).then((src) => {
@@ -125,7 +123,6 @@ export const PreviewPlayer: React.FC = () => {
         state.setPlayheadMs(currentMs, false);
       }
 
-      // Sync active media elements + audio gain envelopes
       const activeIds = new Set<string>();
       const activeClips = getActiveClipsAtTime(proj, currentMs);
       for (const { track, clip, sourceTimeMs } of activeClips) {
@@ -161,14 +158,12 @@ export const PreviewPlayer: React.FC = () => {
         }
       }
 
-      // Pause any inactive video elements
       for (const [id, el] of mediaElementsRef.current.entries()) {
         if (!activeIds.has(id) && el instanceof HTMLVideoElement && !el.paused) {
           el.pause();
         }
       }
 
-      // Render composited frame
       const canvas = canvasRef.current;
       if (canvas) {
         const ctx = canvas.getContext('2d');
@@ -258,36 +253,34 @@ export const PreviewPlayer: React.FC = () => {
   const totalDuration = getProjectDurationMs(project);
 
   return (
-    <section className="flex-1 min-w-0 bg-[#0b0d10] flex flex-col">
-      {/* Canvas Stage */}
-      <div className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden">
-        <div className="relative max-w-full max-h-full aspect-video bg-[#05070a] rounded-lg border border-[#242a35] shadow-2xl overflow-hidden flex items-center justify-center">
+    <section aria-label="Preview Monitor" className="flex-1 min-w-0 bg-[#0E0E10] flex flex-col">
+      {/* Recessed Matte Viewport */}
+      <div className="flex-1 min-h-0 flex items-center justify-center p-3 overflow-hidden">
+        <div className="relative max-w-full max-h-full aspect-video bg-black rounded-[2px] border border-[#27272C] overflow-hidden flex items-center justify-center">
           <canvas
             ref={canvasRef}
             width={1280}
             height={720}
             className="w-full h-full object-contain block"
           />
-          <div className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded bg-[#0b0d10]/80 border border-[#242a35] font-mono text-[10px] text-slate-300">
-            {project.settings.width}×{project.settings.height} · {project.settings.fps}fps
-          </div>
         </div>
       </div>
 
-      {/* Transport Bar */}
-      <div className="h-11 shrink-0 bg-[#12151b] border-t border-[#242a35] px-4 flex items-center justify-between">
-        <div className="font-mono text-xs text-slate-300 tabular-nums">
-          <span className="text-[#38bdf8]">{formatTimecode(project.playheadMs)}</span>
-          <span className="text-slate-600 mx-1.5">/</span>
-          <span className="text-slate-400">{formatTimecode(totalDuration)}</span>
+      {/* Pro Transport Bar */}
+      <div className="h-9 shrink-0 bg-[#151517] border-t border-[#27272C] px-3 flex items-center justify-between gap-2">
+        <div className="font-mono text-[13px] font-medium tabular-nums">
+          <span className="text-[#EAEAEF]">{formatTimecode(project.playheadMs)}</span>
+          <span className="text-[#767680] mx-1.5">/</span>
+          <span className="text-[#767680]">{formatTimecode(totalDuration)}</span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-0.5">
           <button
             type="button"
             onClick={jumpStart}
             title="Jump to Start (Home)"
-            className="h-7 w-7 rounded bg-[#181c24] hover:bg-[#1f2530] border border-[#242a35] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+            aria-label="Jump to start"
+            className="h-7 w-7 rounded-[3px] text-[#9E9EA8] hover:text-[#EAEAEF] hover:bg-[#232327] flex items-center justify-center transition-colors"
           >
             <SkipBack className="w-3.5 h-3.5" />
           </button>
@@ -296,7 +289,8 @@ export const PreviewPlayer: React.FC = () => {
             type="button"
             onClick={() => stepFrame(-1)}
             title="Previous Frame"
-            className="h-7 w-7 rounded bg-[#181c24] hover:bg-[#1f2530] border border-[#242a35] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+            aria-label="Previous frame"
+            className="h-7 w-7 rounded-[3px] text-[#9E9EA8] hover:text-[#EAEAEF] hover:bg-[#232327] flex items-center justify-center transition-colors"
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
@@ -305,12 +299,13 @@ export const PreviewPlayer: React.FC = () => {
             type="button"
             onClick={togglePlay}
             title="Play / Pause (Space)"
-            className="h-8 w-10 rounded-md bg-[#38bdf8] hover:bg-[#7dd3fc] text-[#0b0d10] flex items-center justify-center shadow-sm shadow-[#38bdf8]/25 transition-colors cursor-pointer"
+            aria-label={isPlaying ? 'Pause' : 'Play'}
+            className="h-7 w-9 mx-0.5 rounded-[3px] bg-[#2C2C31] hover:bg-[#38383F] text-[#EAEAEF] border border-[#3E3E46] flex items-center justify-center transition-colors"
           >
             {isPlaying ? (
-              <Pause className="w-4 h-4 fill-current" />
+              <Pause className="w-3.5 h-3.5 fill-current" />
             ) : (
-              <Play className="w-4 h-4 fill-current ml-0.5" />
+              <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
             )}
           </button>
 
@@ -318,7 +313,8 @@ export const PreviewPlayer: React.FC = () => {
             type="button"
             onClick={() => stepFrame(1)}
             title="Next Frame"
-            className="h-7 w-7 rounded bg-[#181c24] hover:bg-[#1f2530] border border-[#242a35] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+            aria-label="Next frame"
+            className="h-7 w-7 rounded-[3px] text-[#9E9EA8] hover:text-[#EAEAEF] hover:bg-[#232327] flex items-center justify-center transition-colors"
           >
             <ChevronRight className="w-4 h-4" />
           </button>
@@ -327,13 +323,14 @@ export const PreviewPlayer: React.FC = () => {
             type="button"
             onClick={jumpEnd}
             title="Jump to End (End)"
-            className="h-7 w-7 rounded bg-[#181c24] hover:bg-[#1f2530] border border-[#242a35] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+            aria-label="Jump to end"
+            className="h-7 w-7 rounded-[3px] text-[#9E9EA8] hover:text-[#EAEAEF] hover:bg-[#232327] flex items-center justify-center transition-colors"
           >
             <SkipForward className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="text-[11px] font-mono text-slate-500">
+        <div className="text-[11px] font-mono text-[#8A8A94] tabular-nums">
           16:9 · {Math.round(project.settings.sampleRate / 1000)}kHz
         </div>
       </div>

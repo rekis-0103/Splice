@@ -83,7 +83,7 @@ export const App: React.FC = () => {
   }, []);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#0b0d10] text-[#e6edf3] overflow-hidden">
+    <div className="h-screen w-screen flex flex-col bg-[#0E0E10] text-[#EAEAEF] overflow-hidden">
       <TopBar />
 
       {/* Main 3-Column Studio Workspace */}
@@ -101,7 +101,11 @@ export const App: React.FC = () => {
       <AiActivityDrawer />
 
       {toast && (
-        <div className="fixed bottom-4 right-4 z-50 px-3.5 py-2 rounded-lg bg-[#181c24] border border-[#38bdf8]/40 text-xs text-slate-100 shadow-xl">
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-50 px-3 py-1.5 rounded bg-[#232327] border border-[#36363D] text-xs text-[#EAEAEF] shadow-lg"
+        >
           {toast}
         </div>
       )}

@@ -3,14 +3,12 @@ import {
   Activity,
   FilePlus2,
   FolderOpen,
-  Radio,
   Redo2,
   Save,
   Scissors,
   Undo2,
 } from 'lucide-react';
 import { useEditorStore } from '../store/useEditorStore';
-import { formatTimecode } from '../utils/timecode';
 import { isTauriRuntime } from '../api/bridge';
 
 export const TopBar: React.FC = () => {
@@ -40,28 +38,32 @@ export const TopBar: React.FC = () => {
   };
 
   return (
-    <header className="h-12 shrink-0 bg-[#12151b] border-b border-[#242a35] px-3 flex items-center justify-between gap-3">
-      {/* Left: Brand & Project Actions */}
-      <div className="flex items-center gap-3 min-w-0">
-        <div className="flex items-center gap-2 pr-2 border-r border-[#242a35]">
-          <div className="w-7 h-7 rounded-md bg-gradient-to-br from-[#38bdf8] to-[#6366f1] flex items-center justify-center shadow-sm shadow-[#38bdf8]/20">
-            <Scissors className="w-4 h-4 text-[#0b0d10] stroke-[2.5]" />
+    <header className="h-9 shrink-0 bg-[#151517] border-b border-[#27272C] px-2.5 flex items-center justify-between gap-2">
+      {/* Left: Brand, Project Actions, Undo/Redo */}
+      <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 pr-2 border-r border-[#27272C]">
+          <div className="w-5 h-5 rounded-[3px] bg-[#232327] border border-[#36363D] flex items-center justify-center">
+            <Scissors className="w-3 h-3 text-[#EAEAEF]" />
           </div>
-          <span className="font-semibold text-sm tracking-tight text-white">Splice</span>
+          <span className="font-semibold text-[13px] tracking-tight text-[#EAEAEF]">Splice</span>
         </div>
 
-        <span className="text-xs font-medium text-slate-300 truncate max-w-[160px]" title={project.name}>
+        <span
+          className="text-xs font-medium text-[#9E9EA8] truncate max-w-[150px]"
+          title={project.name}
+        >
           {project.name}
         </span>
 
-        <div className="flex items-center gap-1 pl-1">
+        <div className="flex items-center gap-0.5 pl-1">
           <button
             type="button"
             onClick={() => newProject('Untitled Project')}
             title="New Project"
-            className="h-7 px-2 rounded bg-[#181c24] hover:bg-[#1f2530] border border-[#242a35] text-xs text-slate-300 hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+            aria-label="New Project"
+            className="h-6 px-2 rounded-[3px] hover:bg-[#232327] text-[11px] text-[#9E9EA8] hover:text-[#EAEAEF] flex items-center gap-1 transition-colors"
           >
-            <FilePlus2 className="w-3.5 h-3.5 text-slate-400" />
+            <FilePlus2 className="w-3 h-3" />
             <span className="hidden sm:inline">New</span>
           </button>
 
@@ -69,9 +71,10 @@ export const TopBar: React.FC = () => {
             type="button"
             onClick={handleOpenClick}
             title="Open .splice Project"
-            className="h-7 px-2 rounded bg-[#181c24] hover:bg-[#1f2530] border border-[#242a35] text-xs text-slate-300 hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+            aria-label="Open .splice Project"
+            className="h-6 px-2 rounded-[3px] hover:bg-[#232327] text-[11px] text-[#9E9EA8] hover:text-[#EAEAEF] flex items-center gap-1 transition-colors"
           >
-            <FolderOpen className="w-3.5 h-3.5 text-slate-400" />
+            <FolderOpen className="w-3 h-3" />
             <span className="hidden sm:inline">Open</span>
           </button>
           <input
@@ -90,20 +93,22 @@ export const TopBar: React.FC = () => {
             type="button"
             onClick={saveProject}
             title="Save .splice Project"
-            className="h-7 px-2 rounded bg-[#181c24] hover:bg-[#1f2530] border border-[#242a35] text-xs text-slate-300 hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+            aria-label="Save .splice Project"
+            className="h-6 px-2 rounded-[3px] hover:bg-[#232327] text-[11px] text-[#9E9EA8] hover:text-[#EAEAEF] flex items-center gap-1 transition-colors"
           >
-            <Save className="w-3.5 h-3.5 text-slate-400" />
+            <Save className="w-3 h-3" />
             <span className="hidden sm:inline">Save</span>
           </button>
         </div>
 
-        <div className="flex items-center gap-1 pl-2 border-l border-[#242a35]">
+        <div className="flex items-center gap-0.5 pl-2 border-l border-[#27272C]">
           <button
             type="button"
             onClick={undo}
             disabled={!history.canUndo}
             title="Undo (Ctrl+Z)"
-            className="h-7 w-7 rounded bg-[#181c24] hover:bg-[#1f2530] disabled:opacity-35 disabled:pointer-events-none border border-[#242a35] text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+            aria-label="Undo"
+            className="h-6 w-6 rounded-[3px] hover:bg-[#232327] disabled:opacity-30 text-[#9E9EA8] hover:text-[#EAEAEF] flex items-center justify-center transition-colors"
           >
             <Undo2 className="w-3.5 h-3.5" />
           </button>
@@ -112,56 +117,51 @@ export const TopBar: React.FC = () => {
             onClick={redo}
             disabled={!history.canRedo}
             title="Redo (Ctrl+Y)"
-            className="h-7 w-7 rounded bg-[#181c24] hover:bg-[#1f2530] disabled:opacity-35 disabled:pointer-events-none border border-[#242a35] text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+            aria-label="Redo"
+            className="h-6 w-6 rounded-[3px] hover:bg-[#232327] disabled:opacity-30 text-[#9E9EA8] hover:text-[#EAEAEF] flex items-center justify-center transition-colors"
           >
             <Redo2 className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
 
-      {/* Center: Master Timecode */}
-      <div className="px-3 py-1 rounded-md bg-[#0b0d10] border border-[#242a35] font-mono text-xs font-medium tracking-wider text-[#38bdf8] tabular-nums">
-        {formatTimecode(project.playheadMs)}
+      {/* Center: Subtle Project Format Readout */}
+      <div className="hidden md:flex items-center font-mono text-[11px] text-[#8A8A94] tabular-nums">
+        {project.settings.width}×{project.settings.height} · {project.settings.fps} fps
       </div>
 
-      {/* Right: MCP Status Pill & AI Activity Drawer Toggle */}
-      <div className="flex items-center gap-2">
+      {/* Right: Native NLE MCP Status & AI Log Toggle */}
+      <div className="flex items-center gap-1">
         <button
           type="button"
           onClick={() => setShowMcpModal(true)}
-          className="h-7 px-2.5 rounded-full bg-[#181c24] hover:bg-[#1f2530] border border-[#242a35] flex items-center gap-2 text-xs transition-colors cursor-pointer"
-          title="Configure AI MCP Connection"
+          title="Configure Local MCP Bridge"
+          aria-label="Configure Local MCP Bridge"
+          className="h-6 px-2 rounded-[3px] hover:bg-[#232327] border border-transparent hover:border-[#27272C] flex items-center gap-1.5 text-[11px] text-[#9E9EA8] hover:text-[#EAEAEF] transition-colors"
         >
-          <span className="relative flex h-2 w-2">
-            {mcpStatus.running && (
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-            )}
-            <span
-              className={`relative inline-flex rounded-full h-2 w-2 ${
-                mcpStatus.running ? 'bg-emerald-400' : 'bg-amber-400'
-              }`}
-            />
-          </span>
-          <Radio className="w-3.5 h-3.5 text-slate-400" />
-          <span className="font-mono text-[11px] text-slate-200">
-            MCP :{mcpStatus.port}
-          </span>
+          <span
+            className="inline-block w-1.5 h-1.5 rounded-full shrink-0"
+            style={{ backgroundColor: mcpStatus.running ? '#38A169' : '#D99B26' }}
+          />
+          <span className="font-mono tabular-nums">MCP :{mcpStatus.port}</span>
         </button>
 
         <button
           type="button"
           onClick={() => setShowAiDrawer(!showAiDrawer)}
-          className={`h-7 px-2.5 rounded border text-xs flex items-center gap-1.5 transition-colors cursor-pointer ${
-            showAiDrawer
-              ? 'bg-[#6366f1]/20 border-[#6366f1] text-indigo-200'
-              : 'bg-[#181c24] hover:bg-[#1f2530] border-[#242a35] text-slate-300 hover:text-white'
-          }`}
           title="Toggle AI Activity Log"
+          aria-label="Toggle AI Activity Log"
+          aria-pressed={showAiDrawer}
+          className={`h-6 px-2 rounded-[3px] border text-[11px] flex items-center gap-1.5 transition-colors ${
+            showAiDrawer
+              ? 'bg-[#232327] border-[#36363D] text-[#EAEAEF]'
+              : 'border-transparent hover:bg-[#232327] hover:border-[#27272C] text-[#9E9EA8] hover:text-[#EAEAEF]'
+          }`}
         >
-          <Activity className="w-3.5 h-3.5 text-[#38bdf8]" />
+          <Activity className="w-3 h-3" />
           <span>AI Log</span>
           {aiActivity.length > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full bg-[#38bdf8]/20 text-[#38bdf8] font-mono text-[10px]">
+            <span className="font-mono text-[10px] text-[#9E9EA8] tabular-nums">
               {aiActivity.length}
             </span>
           )}
