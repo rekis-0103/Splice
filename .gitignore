@@ -1,0 +1,23 @@
+# Rust / Cargo
+/target
+**/target
+
+# Node / Frontend
+node_modules/
+dist/
+dist-ssr/
+*.local
+*.log
+.pnpm-store/
+
+# Tauri
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
