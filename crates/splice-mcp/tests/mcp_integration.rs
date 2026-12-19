@@ -167,6 +167,12 @@ async fn test_tools_list_schemas_and_security_policy() {
         "export_srt",
         "set_clip_audio",
         "detach_audio",
+        "set_clip_transform",
+        "set_clip_color",
+        "add_transition",
+        "remove_transition",
+        "set_keyframe",
+        "delete_keyframe",
         "undo",
         "redo",
         "seek_playhead",
@@ -183,6 +189,8 @@ async fn test_tools_list_schemas_and_security_policy() {
         // SECURITY RULE: No video export, render, or disk file deletion tool!
         let lower = name.to_ascii_lowercase();
         assert_ne!(lower, "export_video", "forbidden export_video tool found");
+        assert_ne!(lower, "start_export", "forbidden start_export tool found");
+        assert_ne!(lower, "cancel_export", "forbidden cancel_export tool found");
         assert!(!lower.contains("render"), "forbidden render tool found: {}", name);
         assert!(
             !lower.contains("delete_file") && !lower.contains("remove_file"),
@@ -212,14 +220,41 @@ async fn test_tools_list_schemas_and_security_policy() {
     for expected in expected_tools {
         assert!(seen.contains(expected), "missing required tool: {}", expected);
     }
+    assert_eq!(all_tools().len(), 29);
     assert_eq!(all_tools().len(), expected_tools.len());
+
+    // Spot-check Milestone 3 tool schemas (enums & required fields)
+    let by_name = |n: &str| {
+        tools
+            .iter()
+            .find(|t| t["name"] == n)
+            .unwrap_or_else(|| panic!("missing tool {}", n))
+    };
+    let add_tr = by_name("add_transition");
+    assert_eq!(
+        add_tr["inputSchema"]["properties"]["transition_type"]["enum"],
+        json!(["crossfade", "dissolve", "wipeLeft", "wipeRight", "slideLeft", "slideRight"])
+    );
+    assert_eq!(
+        add_tr["inputSchema"]["properties"]["position"]["enum"],
+        json!(["in", "out"])
+    );
+    let set_kf = by_name("set_keyframe");
+    assert_eq!(
+        set_kf["inputSchema"]["properties"]["property"]["enum"],
+        json!(["x", "y", "scaleX", "scaleY", "rotation", "opacity", "brightness", "contrast", "saturation", "volume"])
+    );
+    assert_eq!(
+        set_kf["inputSchema"]["properties"]["easing"]["enum"],
+        json!(["linear", "easeIn", "easeOut", "easeInOut"])
+    );
 }
 
 #[tokio::test]
 async fn test_forbidden_tools_blocked_in_tools_call() {
     let server = McpServer::new(SpliceBridge::new("http://127.0.0.1:1"));
 
-    for forbidden in ["export_video", "render", "delete_file"] {
+    for forbidden in ["export_video", "start_export", "cancel_export", "render", "delete_file"] {
         let req = json!({
             "jsonrpc": "2.0",
             "id": 99,
@@ -397,5 +432,5 @@ async fn test_stdio_session_line_delimited_loop() {
     assert_eq!(r2["id"], 2);
     assert_eq!(r2["result"], json!({}));
     assert_eq!(r3["id"], 3);
-    assert_eq!(r3["result"]["tools"].as_array().unwrap().len(), 23);
+    assert_eq!(r3["result"]["tools"].as_array().unwrap().len(), 29);
 }

@@ -6,6 +6,8 @@ use crate::protocol::ToolDefinition;
 /// operations and video rendering/exporting from AI agents.
 pub const FORBIDDEN_TOOL_KEYWORDS: &[&str] = &[
     "export_video",
+    "start_export",
+    "cancel_export",
     "render_video",
     "render",
     "delete_file",
@@ -603,6 +605,195 @@ pub fn all_tools() -> Vec<ToolDefinition> {
                     }
                 },
                 "required": ["clip_id"],
+                "additionalProperties": false
+            }),
+        },
+        // -----------------------------------------------------------------
+        // Visual Effects, Transitions & Keyframes (Milestone 3)
+        // -----------------------------------------------------------------
+        ToolDefinition {
+            name: "set_clip_transform".to_string(),
+            description: "Update a clip's spatial transform properties (position, scale, rotation, and opacity).".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "clip_id": {
+                        "type": "string",
+                        "description": "ID of the clip to transform."
+                    },
+                    "x": {
+                        "type": "number",
+                        "description": "Horizontal offset in normalized coordinates (0.0 is centered)."
+                    },
+                    "y": {
+                        "type": "number",
+                        "description": "Vertical offset in normalized coordinates (0.0 is centered)."
+                    },
+                    "scale_x": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "description": "Horizontal scale factor (1.0 is 100%)."
+                    },
+                    "scale_y": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "description": "Vertical scale factor (1.0 is 100%)."
+                    },
+                    "rotation": {
+                        "type": "number",
+                        "description": "Rotation angle in degrees."
+                    },
+                    "opacity": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": "Clip opacity from 0.0 (transparent) to 1.0 (opaque)."
+                    }
+                },
+                "required": ["clip_id"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "set_clip_color".to_string(),
+            description: "Adjust a clip's color grading parameters (brightness, contrast, and saturation).".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "clip_id": {
+                        "type": "string",
+                        "description": "ID of the clip to color-grade."
+                    },
+                    "brightness": {
+                        "type": "number",
+                        "minimum": -1,
+                        "maximum": 1,
+                        "description": "Brightness adjustment from -1.0 to 1.0 (0.0 is neutral)."
+                    },
+                    "contrast": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 3,
+                        "description": "Contrast multiplier (1.0 is neutral)."
+                    },
+                    "saturation": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 3,
+                        "description": "Saturation multiplier (0.0 is grayscale, 1.0 is neutral)."
+                    }
+                },
+                "required": ["clip_id"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "add_transition".to_string(),
+            description: "Add or replace an intro ('in') or outro ('out') transition on a clip.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "clip_id": {
+                        "type": "string",
+                        "description": "ID of the clip to attach the transition to."
+                    },
+                    "position": {
+                        "type": "string",
+                        "enum": ["in", "out"],
+                        "description": "Whether to apply the transition at the start ('in') or end ('out') of the clip."
+                    },
+                    "transition_type": {
+                        "type": "string",
+                        "enum": ["crossfade", "dissolve", "wipeLeft", "wipeRight", "slideLeft", "slideRight"],
+                        "description": "Visual transition style."
+                    },
+                    "duration_ms": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Duration of the transition in milliseconds."
+                    }
+                },
+                "required": ["clip_id", "position", "transition_type", "duration_ms"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "remove_transition".to_string(),
+            description: "Remove an existing 'in' or 'out' transition from a clip.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "clip_id": {
+                        "type": "string",
+                        "description": "ID of the clip."
+                    },
+                    "position": {
+                        "type": "string",
+                        "enum": ["in", "out"],
+                        "description": "Which transition edge to remove ('in' or 'out')."
+                    }
+                },
+                "required": ["clip_id", "position"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "set_keyframe".to_string(),
+            description: "Create or update an animation keyframe on a clip property at a clip-local timestamp.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "clip_id": {
+                        "type": "string",
+                        "description": "ID of the clip."
+                    },
+                    "property": {
+                        "type": "string",
+                        "enum": ["x", "y", "scaleX", "scaleY", "rotation", "opacity", "brightness", "contrast", "saturation", "volume"],
+                        "description": "Animatable clip property name."
+                    },
+                    "time_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Clip-local timestamp in milliseconds."
+                    },
+                    "value": {
+                        "type": "number",
+                        "description": "Target property value at this keyframe."
+                    },
+                    "easing": {
+                        "type": "string",
+                        "enum": ["linear", "easeIn", "easeOut", "easeInOut"],
+                        "default": "linear",
+                        "description": "Interpolation easing curve from this keyframe to the next (default 'linear')."
+                    }
+                },
+                "required": ["clip_id", "property", "time_ms", "value"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "delete_keyframe".to_string(),
+            description: "Delete an animation keyframe from a clip by property and clip-local timestamp.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "clip_id": {
+                        "type": "string",
+                        "description": "ID of the clip."
+                    },
+                    "property": {
+                        "type": "string",
+                        "enum": ["x", "y", "scaleX", "scaleY", "rotation", "opacity", "brightness", "contrast", "saturation", "volume"],
+                        "description": "Animatable clip property name."
+                    },
+                    "time_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Clip-local timestamp in milliseconds of the keyframe to remove."
+                    }
+                },
+                "required": ["clip_id", "property", "time_ms"],
                 "additionalProperties": false
             }),
         },
