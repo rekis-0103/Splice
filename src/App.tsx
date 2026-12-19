@@ -6,6 +6,7 @@ import { Inspector } from './components/Inspector';
 import { Timeline } from './components/Timeline';
 import { McpConfigModal } from './components/McpConfigModal';
 import { AiActivityDrawer } from './components/AiActivityDrawer';
+import { ExportModal } from './components/ExportModal';
 import { useEditorStore } from './store/useEditorStore';
 import { subscribeToTauriEvents } from './api/bridge';
 
@@ -14,6 +15,7 @@ export const App: React.FC = () => {
   const applyExternalProject = useEditorStore((s) => s.applyExternalProject);
   const pushAiActivity = useEditorStore((s) => s.pushAiActivity);
   const setPlayheadMs = useEditorStore((s) => s.setPlayheadMs);
+  const setExportProgress = useEditorStore((s) => s.setExportProgress);
   const toast = useEditorStore((s) => s.toast);
 
   // Initialize state and subscribe to Tauri push events
@@ -24,13 +26,14 @@ export const App: React.FC = () => {
       onStateUpdated: (project) => applyExternalProject(project),
       onAiActivity: (entry) => pushAiActivity(entry),
       onSeekPlayhead: (ms) => setPlayheadMs(ms, false),
+      onExportProgress: (progress) => setExportProgress(progress),
     }).then((fn) => {
       unsub = fn;
     });
     return () => {
       unsub?.();
     };
-  }, [init, applyExternalProject, pushAiActivity, setPlayheadMs]);
+  }, [init, applyExternalProject, pushAiActivity, setPlayheadMs, setExportProgress]);
 
   // Global studio keyboard shortcuts
   useEffect(() => {
@@ -99,6 +102,7 @@ export const App: React.FC = () => {
       {/* Overlays */}
       <McpConfigModal />
       <AiActivityDrawer />
+      <ExportModal />
 
       {toast && (
         <div

@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import {
   Activity,
+  Download,
   FilePlus2,
   FolderOpen,
   Redo2,
@@ -26,6 +27,7 @@ export const TopBar: React.FC = () => {
   const redo = useEditorStore((s) => s.redo);
   const setShowMcpModal = useEditorStore((s) => s.setShowMcpModal);
   const setShowAiDrawer = useEditorStore((s) => s.setShowAiDrawer);
+  const setShowExportModal = useEditorStore((s) => s.setShowExportModal);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -165,6 +167,17 @@ export const TopBar: React.FC = () => {
               {aiActivity.length}
             </span>
           )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowExportModal(true)}
+          title="Export Video (Manual)"
+          aria-label="Export Video"
+          className="h-6 px-2.5 ml-1 rounded-[3px] bg-[#232327] hover:bg-[#2C2C31] border border-[#36363D] text-[11px] font-medium text-[#EAEAEF] flex items-center gap-1.5 transition-colors"
+        >
+          <Download className="w-3 h-3 text-[#4F8FF7]" />
+          <span>Export</span>
         </button>
       </div>
     </header>
