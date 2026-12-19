@@ -4,7 +4,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, SpliceError};
-use crate::model::{MediaAsset, MediaType, Project, TextOverlay, TrackType};
+use crate::model::{MediaAsset, MediaType, Project, TextOverlay};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -318,12 +318,15 @@ pub fn build_ffmpeg_export_args(
     let mut audio_labels: Vec<String> = Vec::new();
     let mut audio_clip_counter: usize = 0;
 
-    // 1. Video tracks (in order; later tracks composite on top of earlier tracks)
+    // 1. Visual clips across all unmuted tracks (later tracks composite on top of earlier tracks)
     for track in &project.tracks {
-        if track.muted || track.track_type != TrackType::Video {
+        if track.muted {
             continue;
         }
         for clip in &track.clips {
+            if clip.text.is_some() {
+                continue;
+            }
             let Some(asset_id) = clip.asset_id.as_deref() else {
                 continue;
             };
@@ -464,13 +467,13 @@ pub fn build_ffmpeg_export_args(
         }
     }
 
-    // 2. Standalone audio tracks
+    // 2. Standalone audio clips across all unmuted tracks
     for track in &project.tracks {
-        if track.muted || track.track_type != TrackType::Audio {
+        if track.muted {
             continue;
         }
         for clip in &track.clips {
-            if clip.audio.muted {
+            if clip.audio.muted || clip.text.is_some() {
                 continue;
             }
             let Some(asset_id) = clip.asset_id.as_deref() else {
@@ -479,7 +482,8 @@ pub fn build_ffmpeg_export_args(
             let Some(asset) = asset_map.get(asset_id).copied() else {
                 continue;
             };
-            if !asset.has_audio && asset.media_type != MediaType::Audio {
+            // Video clips already had their embedded audio mixed in pass 1
+            if asset.media_type != MediaType::Audio {
                 continue;
             }
 
@@ -519,10 +523,10 @@ pub fn build_ffmpeg_export_args(
         }
     }
 
-    // 3. Text overlay tracks
+    // 3. Text overlay clips across all unmuted tracks
     let mut drawtext_filters: Vec<String> = Vec::new();
     for track in &project.tracks {
-        if track.muted || track.track_type != TrackType::Text {
+        if track.muted {
             continue;
         }
         for clip in &track.clips {
