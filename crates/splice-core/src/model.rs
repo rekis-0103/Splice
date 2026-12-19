@@ -135,6 +135,70 @@ impl Track {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TransitionType {
+    Crossfade,
+    Dissolve,
+    WipeLeft,
+    WipeRight,
+    SlideLeft,
+    SlideRight,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Transition {
+    pub id: String,
+    pub transition_type: TransitionType,
+    pub duration_ms: u64,
+}
+
+impl Transition {
+    pub fn new(transition_type: TransitionType, duration_ms: u64) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            transition_type,
+            duration_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EasingType {
+    #[default]
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyframeProperty {
+    X,
+    Y,
+    ScaleX,
+    ScaleY,
+    Rotation,
+    Opacity,
+    Brightness,
+    Contrast,
+    Saturation,
+    Volume,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Keyframe {
+    pub time_ms: u64,
+    pub property: KeyframeProperty,
+    pub value: f32,
+    #[serde(default)]
+    pub easing: EasingType,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Clip {
@@ -155,6 +219,12 @@ pub struct Clip {
     pub transform: Transform,
     #[serde(default)]
     pub color: ColorAdjust,
+    #[serde(default)]
+    pub transition_in: Option<Transition>,
+    #[serde(default)]
+    pub transition_out: Option<Transition>,
+    #[serde(default)]
+    pub keyframes: Vec<Keyframe>,
 }
 
 fn default_speed() -> f64 {
@@ -180,6 +250,9 @@ impl Clip {
             text: None,
             transform: Transform::default(),
             color: ColorAdjust::default(),
+            transition_in: None,
+            transition_out: None,
+            keyframes: Vec::new(),
         }
     }
 
@@ -201,6 +274,9 @@ impl Clip {
             text: Some(text),
             transform: Transform::default(),
             color: ColorAdjust::default(),
+            transition_in: None,
+            transition_out: None,
+            keyframes: Vec::new(),
         }
     }
 

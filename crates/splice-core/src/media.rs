@@ -108,6 +108,12 @@ struct FfprobeOutput {
 }
 
 #[derive(Debug, Deserialize)]
+struct FfprobeDisposition {
+    #[serde(default)]
+    attached_pic: i32,
+}
+
+#[derive(Debug, Deserialize)]
 struct FfprobeStream {
     codec_type: Option<String>,
     codec_name: Option<String>,
@@ -117,6 +123,8 @@ struct FfprobeStream {
     r_frame_rate: Option<String>,
     duration: Option<String>,
     nb_frames: Option<String>,
+    #[serde(default)]
+    disposition: Option<FfprobeDisposition>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -158,6 +166,23 @@ fn is_image_extension(path: &Path) -> bool {
     )
 }
 
+fn is_audio_extension(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "mp3" | "m4a" | "flac" | "wav" | "ogg" | "aac"
+    )
+}
+
+fn is_attached_pic(stream: &FfprobeStream) -> bool {
+    stream
+        .disposition
+        .as_ref()
+        .is_some_and(|d| d.attached_pic == 1)
+}
+
 /// Probe a media file via `ffprobe` and construct a `MediaAsset`.
 pub fn probe_media(path: &Path) -> Result<MediaAsset> {
     if !path.exists() {
@@ -196,11 +221,14 @@ pub fn probe_media(path: &Path) -> Result<MediaAsset> {
     }
 
     let parsed: FfprobeOutput = serde_json::from_slice(&output.stdout)?;
+    classify_ffprobe_output(path, &parsed)
+}
 
+fn classify_ffprobe_output(path: &Path, parsed: &FfprobeOutput) -> Result<MediaAsset> {
     let video_stream = parsed
         .streams
         .iter()
-        .find(|s| s.codec_type.as_deref() == Some("video"));
+        .find(|s| s.codec_type.as_deref() == Some("video") && !is_attached_pic(s));
     let audio_stream = parsed
         .streams
         .iter()
@@ -220,7 +248,11 @@ pub fn probe_media(path: &Path) -> Result<MediaAsset> {
         .and_then(|v| v.nb_frames.as_deref())
         .is_some_and(|n| n == "1");
 
-    let media_type = if video_stream.is_some() {
+    let force_audio = is_audio_extension(path);
+
+    let media_type = if force_audio && has_audio {
+        MediaType::Audio
+    } else if video_stream.is_some() {
         if !has_audio
             && (is_image_extension(path)
                 || format_name.contains("image2")
@@ -263,17 +295,22 @@ pub fn probe_media(path: &Path) -> Result<MediaAsset> {
         _ => 0,
     };
 
-    let width = video_stream.and_then(|s| s.width);
-    let height = video_stream.and_then(|s| s.height);
-    let fps = if media_type == MediaType::Video {
-        video_stream.and_then(|s| {
-            s.avg_frame_rate
-                .as_deref()
-                .and_then(parse_fraction)
-                .or_else(|| s.r_frame_rate.as_deref().and_then(parse_fraction))
-        })
+    let (width, height, fps) = if media_type == MediaType::Audio {
+        (None, None, None)
     } else {
-        None
+        let w = video_stream.and_then(|s| s.width);
+        let h = video_stream.and_then(|s| s.height);
+        let f = if media_type == MediaType::Video {
+            video_stream.and_then(|s| {
+                s.avg_frame_rate
+                    .as_deref()
+                    .and_then(parse_fraction)
+                    .or_else(|| s.r_frame_rate.as_deref().and_then(parse_fraction))
+            })
+        } else {
+            None
+        };
+        (w, h, f)
     };
 
     let name = path
@@ -673,6 +710,44 @@ pub fn generate_proxy(path: &Path, cache_dir: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mp3_with_attached_pic_cover_art_classifies_as_audio() {
+        let json = r#"{
+            "streams": [
+                {
+                    "codec_type": "audio",
+                    "codec_name": "mp3",
+                    "duration": "12.5"
+                },
+                {
+                    "codec_type": "video",
+                    "codec_name": "mjpeg",
+                    "width": 600,
+                    "height": 600,
+                    "avg_frame_rate": "90000/1",
+                    "disposition": { "attached_pic": 1 }
+                }
+            ],
+            "format": {
+                "duration": "12.5",
+                "format_name": "mp3"
+            }
+        }"#;
+        let parsed: FfprobeOutput = serde_json::from_str(json).unwrap();
+        let asset = classify_ffprobe_output(Path::new("song.mp3"), &parsed).unwrap();
+        assert_eq!(asset.media_type, MediaType::Audio);
+        assert!(asset.has_audio);
+        assert_eq!(asset.width, None);
+        assert_eq!(asset.height, None);
+        assert_eq!(asset.fps, None);
+        assert_eq!(asset.duration_ms, 12_500);
+
+        // Also test attached_pic on a non-audio extension (e.g. .bin)
+        let asset2 = classify_ffprobe_output(Path::new("track.bin"), &parsed).unwrap();
+        assert_eq!(asset2.media_type, MediaType::Audio);
+        assert_eq!(asset2.width, None);
+    }
 
     #[test]
     fn parse_silencedetect_lines() {

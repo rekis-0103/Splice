@@ -6,7 +6,8 @@ use uuid::Uuid;
 
 use crate::error::{Result, SpliceError};
 use crate::model::{
-    AudioSettings, Clip, ColorAdjust, MediaAsset, Project, TextOverlay, Track, TrackType, Transform,
+    AudioSettings, Clip, ColorAdjust, Keyframe, KeyframeProperty, MediaAsset, Project, TextOverlay,
+    Track, TrackType, Transform, Transition, TransitionType,
 };
 use crate::srt::SrtCue;
 
@@ -26,6 +27,7 @@ impl From<BatchCommand> for Command {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
+#[allow(clippy::large_enum_variant)]
 pub enum Command {
     AddTrack {
         #[serde(default)]
@@ -113,6 +115,25 @@ pub enum Command {
     SetClipColor {
         clip_id: String,
         color: ColorAdjust,
+    },
+    AddTransition {
+        clip_id: String,
+        position: String,
+        transition_type: TransitionType,
+        duration_ms: u64,
+    },
+    RemoveTransition {
+        clip_id: String,
+        position: String,
+    },
+    SetKeyframe {
+        clip_id: String,
+        keyframe: Keyframe,
+    },
+    DeleteKeyframe {
+        clip_id: String,
+        property: KeyframeProperty,
+        time_ms: u64,
     },
     SetPlayhead {
         position_ms: u64,
@@ -768,6 +789,115 @@ impl TimelineEngine {
                 })
             }
 
+            Command::AddTransition {
+                clip_id,
+                position,
+                transition_type,
+                duration_ms,
+            } => {
+                if duration_ms == 0 {
+                    return Err(SpliceError::InvalidOperation(
+                        "transition duration_ms must be > 0".into(),
+                    ));
+                }
+                let pos = position.to_ascii_lowercase();
+                if pos != "in" && pos != "out" {
+                    return Err(SpliceError::InvalidOperation(format!(
+                        "transition position must be 'in' or 'out', got '{position}'"
+                    )));
+                }
+                let (ti, ci) = self.find_clip_indices(&clip_id)?;
+                self.ensure_track_unlocked(ti)?;
+
+                let transition = Transition::new(transition_type, duration_ms);
+                let created_id = transition.id.clone();
+                let clip = &mut self.project.tracks[ti].clips[ci];
+                if pos == "in" {
+                    clip.transition_in = Some(transition);
+                } else {
+                    clip.transition_out = Some(transition);
+                }
+                Ok(CommandResult {
+                    created_ids: vec![created_id],
+                    description: format!(
+                        "Added {pos} transition ({duration_ms}ms) on clip '{clip_id}'"
+                    ),
+                })
+            }
+
+            Command::RemoveTransition { clip_id, position } => {
+                let pos = position.to_ascii_lowercase();
+                if pos != "in" && pos != "out" {
+                    return Err(SpliceError::InvalidOperation(format!(
+                        "transition position must be 'in' or 'out', got '{position}'"
+                    )));
+                }
+                let (ti, ci) = self.find_clip_indices(&clip_id)?;
+                self.ensure_track_unlocked(ti)?;
+
+                let clip = &mut self.project.tracks[ti].clips[ci];
+                if pos == "in" {
+                    clip.transition_in = None;
+                } else {
+                    clip.transition_out = None;
+                }
+                Ok(CommandResult {
+                    created_ids: Vec::new(),
+                    description: format!("Removed {pos} transition on clip '{clip_id}'"),
+                })
+            }
+
+            Command::SetKeyframe { clip_id, keyframe } => {
+                if !keyframe.value.is_finite() {
+                    return Err(SpliceError::InvalidOperation(
+                        "keyframe value must be finite".into(),
+                    ));
+                }
+                let (ti, ci) = self.find_clip_indices(&clip_id)?;
+                self.ensure_track_unlocked(ti)?;
+
+                let clip = &mut self.project.tracks[ti].clips[ci];
+                if let Some(existing) = clip
+                    .keyframes
+                    .iter_mut()
+                    .find(|kf| kf.property == keyframe.property && kf.time_ms == keyframe.time_ms)
+                {
+                    *existing = keyframe.clone();
+                } else {
+                    clip.keyframes.push(keyframe.clone());
+                }
+                clip.keyframes.sort_by_key(|kf| (kf.time_ms, kf.property));
+
+                Ok(CommandResult {
+                    created_ids: Vec::new(),
+                    description: format!(
+                        "Set {:?} keyframe at {}ms on clip '{clip_id}'",
+                        keyframe.property, keyframe.time_ms
+                    ),
+                })
+            }
+
+            Command::DeleteKeyframe {
+                clip_id,
+                property,
+                time_ms,
+            } => {
+                let (ti, ci) = self.find_clip_indices(&clip_id)?;
+                self.ensure_track_unlocked(ti)?;
+
+                let clip = &mut self.project.tracks[ti].clips[ci];
+                clip.keyframes
+                    .retain(|kf| !(kf.property == property && kf.time_ms == time_ms));
+
+                Ok(CommandResult {
+                    created_ids: Vec::new(),
+                    description: format!(
+                        "Deleted {:?} keyframe at {}ms on clip '{clip_id}'",
+                        property, time_ms
+                    ),
+                })
+            }
+
             Command::SetPlayhead { position_ms } => {
                 self.project.playhead_ms = position_ms;
                 Ok(CommandResult {
@@ -1054,5 +1184,106 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(engine.undo_len(), MAX_UNDO_HISTORY);
+    }
+
+    #[test]
+    fn transitions_and_keyframes_commands_upsert_sort_delete_and_undo() {
+        use crate::model::EasingType;
+
+        let mut engine = TimelineEngine::new_empty("M3 Test");
+        let video_track_id = engine.project().tracks[0].id.clone();
+
+        let mut clip = Clip::new_media("asset-1", "Shot", 0, 5_000);
+        clip.id = "c1".into();
+        engine
+            .execute(Command::AddClip {
+                track_id: video_track_id,
+                clip,
+            })
+            .unwrap();
+
+        engine
+            .execute(Command::AddTransition {
+                clip_id: "c1".into(),
+                position: "in".into(),
+                transition_type: TransitionType::Crossfade,
+                duration_ms: 500,
+            })
+            .unwrap();
+        engine
+            .execute(Command::AddTransition {
+                clip_id: "c1".into(),
+                position: "out".into(),
+                transition_type: TransitionType::WipeLeft,
+                duration_ms: 400,
+            })
+            .unwrap();
+        let (_, c) = engine.find_clip("c1").unwrap();
+        assert_eq!(
+            c.transition_in.as_ref().unwrap().transition_type,
+            TransitionType::Crossfade
+        );
+        assert_eq!(c.transition_out.as_ref().unwrap().duration_ms, 400);
+
+        engine
+            .execute(Command::RemoveTransition {
+                clip_id: "c1".into(),
+                position: "out".into(),
+            })
+            .unwrap();
+        assert!(engine.find_clip("c1").unwrap().1.transition_out.is_none());
+
+        // Set keyframes out of order and upsert
+        engine
+            .execute(Command::SetKeyframe {
+                clip_id: "c1".into(),
+                keyframe: Keyframe {
+                    time_ms: 2_000,
+                    property: KeyframeProperty::Opacity,
+                    value: 0.5,
+                    easing: EasingType::EaseOut,
+                },
+            })
+            .unwrap();
+        engine
+            .execute(Command::SetKeyframe {
+                clip_id: "c1".into(),
+                keyframe: Keyframe {
+                    time_ms: 0,
+                    property: KeyframeProperty::Opacity,
+                    value: 0.0,
+                    easing: EasingType::EaseIn,
+                },
+            })
+            .unwrap();
+        engine
+            .execute(Command::SetKeyframe {
+                clip_id: "c1".into(),
+                keyframe: Keyframe {
+                    time_ms: 2_000,
+                    property: KeyframeProperty::Opacity,
+                    value: 1.0,
+                    easing: EasingType::EaseInOut,
+                },
+            })
+            .unwrap();
+
+        let (_, c) = engine.find_clip("c1").unwrap();
+        assert_eq!(c.keyframes.len(), 2);
+        assert_eq!(c.keyframes[0].time_ms, 0);
+        assert_eq!(c.keyframes[1].time_ms, 2_000);
+        assert_eq!(c.keyframes[1].value, 1.0);
+
+        engine
+            .execute(Command::DeleteKeyframe {
+                clip_id: "c1".into(),
+                property: KeyframeProperty::Opacity,
+                time_ms: 0,
+            })
+            .unwrap();
+        assert_eq!(engine.find_clip("c1").unwrap().1.keyframes.len(), 1);
+
+        engine.undo().unwrap();
+        assert_eq!(engine.find_clip("c1").unwrap().1.keyframes.len(), 2);
     }
 }
