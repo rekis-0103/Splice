@@ -1,40 +1,40 @@
 @import "tailwindcss";
 
 @theme {
-  --color-well: #0E0E10;
-  --color-chrome: #151517;
-  --color-panel: #1B1B1E;
-  --color-control: #232327;
-  --color-control-hover: #2C2C31;
-  --color-control-active: #35353B;
-  --color-hairline: #27272C;
-  --color-border-strong: #36363D;
-  --color-text-primary: #EAEAEF;
-  --color-text-secondary: #9E9EA8;
-  --color-text-muted: #767680;
-  --color-accent: #4F8FF7;
+  --color-well: #0B0B0D;
+  --color-chrome: #131316;
+  --color-panel: #19191D;
+  --color-control: #232329;
+  --color-control-hover: #2C2C34;
+  --color-control-active: #35353F;
+  --color-hairline: #25252C;
+  --color-border-strong: #35353F;
+  --color-text-primary: #ECECF1;
+  --color-text-secondary: #9C9CA7;
+  --color-text-muted: #6F6F7A;
+  --color-accent: #3B82F6;
   --color-playhead: #E5484D;
-  --color-status-live: #38A169;
+  --color-status-live: #2F9E66;
   --color-status-warn: #D99B26;
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 :root {
-  --bg-well: #0E0E10;
-  --bg-chrome: #151517;
-  --bg-panel: #1B1B1E;
-  --bg-control: #232327;
-  --bg-control-hover: #2C2C31;
-  --bg-control-active: #35353B;
-  --border-hairline: #27272C;
-  --border-strong: #36363D;
-  --text-primary: #EAEAEF;
-  --text-secondary: #9E9EA8;
-  --text-muted: #767680;
-  --accent: #4F8FF7;
+  --bg-well: #0B0B0D;
+  --bg-chrome: #131316;
+  --bg-panel: #19191D;
+  --bg-control: #232329;
+  --bg-control-hover: #2C2C34;
+  --bg-control-active: #35353F;
+  --border-hairline: #25252C;
+  --border-strong: #35353F;
+  --text-primary: #ECECF1;
+  --text-secondary: #9C9CA7;
+  --text-muted: #6F6F7A;
+  --accent: #3B82F6;
   --playhead: #E5484D;
-  --status-live: #38A169;
+  --status-live: #2F9E66;
   --status-warn: #D99B26;
 }
 
@@ -53,13 +53,14 @@ body,
   color: var(--text-primary);
   font-family: var(--font-sans);
   user-select: none;
+  -webkit-font-smoothing: antialiased;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* Global accessible focus ring */
+/* Subtle accessible focus ring */
 :focus-visible {
   outline: 1.5px solid var(--accent);
   outline-offset: 1px;
@@ -77,64 +78,93 @@ select:disabled {
   cursor: not-allowed;
 }
 
-/* Thin neutral NLE scrollbars */
+/* Thin matte NLE scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #0E0E10;
+  background: #0B0B0D;
 }
 ::-webkit-scrollbar-thumb {
-  background: #2C2C31;
+  background: #2C2C34;
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3E3E45;
+  background: #3F3F4A;
 }
 ::-webkit-scrollbar-corner {
-  background: #0E0E10;
+  background: #0B0B0D;
 }
 
-/* Matte NLE range slider */
+/* Precision NLE range slider */
 input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
   background: transparent;
-  height: 14px;
+  height: 16px;
 }
 input[type="range"]::-webkit-slider-runnable-track {
-  height: 2px;
-  background: #2C2C31;
-  border-radius: 1px;
+  height: 3px;
+  background: #2C2C34;
+  border-radius: 999px;
 }
 input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 10px;
-  height: 10px;
+  width: 11px;
+  height: 11px;
   border-radius: 9999px;
-  background: #EAEAEF;
-  border: 1px solid #0E0E10;
+  background: #ECECF1;
+  border: 1.5px solid #0B0B0D;
   margin-top: -4px;
-  transition: background-color 120ms ease;
+  transition: transform 100ms ease, background-color 120ms ease;
 }
 input[type="range"]:hover::-webkit-slider-thumb {
-  background: #4F8FF7;
+  background: #3B82F6;
+  transform: scale(1.1);
 }
 input[type="range"]::-moz-range-track {
-  height: 2px;
-  background: #2C2C31;
-  border-radius: 1px;
+  height: 3px;
+  background: #2C2C34;
+  border-radius: 999px;
 }
 input[type="range"]::-moz-range-thumb {
-  width: 10px;
-  height: 10px;
+  width: 11px;
+  height: 11px;
   border-radius: 9999px;
-  background: #EAEAEF;
-  border: 1px solid #0E0E10;
-  transition: background-color 120ms ease;
+  background: #ECECF1;
+  border: 1.5px solid #0B0B0D;
+  transition: transform 100ms ease, background-color 120ms ease;
 }
 input[type="range"]:hover::-moz-range-thumb {
-  background: #4F8FF7;
+  background: #3B82F6;
+  transform: scale(1.1);
+}
+
+/* Resizable panel gutter handle */
+.nle-resizer-x {
+  width: 4px;
+  cursor: col-resize;
+  background: #0B0B0D;
+  position: relative;
+  flex-shrink: 0;
+  transition: background-color 120ms ease;
+}
+.nle-resizer-x:hover,
+.nle-resizer-x:active {
+  background: #3B82F6;
+}
+
+.nle-resizer-y {
+  height: 4px;
+  cursor: row-resize;
+  background: #0B0B0D;
+  position: relative;
+  flex-shrink: 0;
+  transition: background-color 120ms ease;
+}
+.nle-resizer-y:hover,
+.nle-resizer-y:active {
+  background: #3B82F6;
 }
