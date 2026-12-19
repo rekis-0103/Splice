@@ -4,14 +4,25 @@ import {
   AlignLeft,
   AlignRight,
   AudioWaveform,
+  Diamond,
+  RotateCcw,
   Scissors,
+  Trash2,
   Unlink,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { useEditorStore } from '../store/useEditorStore';
 import { formatDuration, formatTimecode, getClipDurationMs } from '../utils/timecode';
-import type { Clip, Track } from '../types/splice';
+import {
+  type Clip,
+  type EasingType,
+  type KeyframeProperty,
+  type Track,
+  type TransitionType,
+  defaultColorAdjust,
+  defaultTransform,
+} from '../types/splice';
 
 export const Inspector: React.FC = () => {
   const project = useEditorStore((s) => s.project);
@@ -22,6 +33,13 @@ export const Inspector: React.FC = () => {
   const setClipSpeed = useEditorStore((s) => s.setClipSpeed);
   const updateTextOverlay = useEditorStore((s) => s.updateTextOverlay);
   const updateClipAudio = useEditorStore((s) => s.updateClipAudio);
+  const updateClipTransform = useEditorStore((s) => s.updateClipTransform);
+  const updateClipColor = useEditorStore((s) => s.updateClipColor);
+  const addTransition = useEditorStore((s) => s.addTransition);
+  const removeTransition = useEditorStore((s) => s.removeTransition);
+  const setKeyframe = useEditorStore((s) => s.setKeyframe);
+  const deleteKeyframe = useEditorStore((s) => s.deleteKeyframe);
+  const setPlayheadMs = useEditorStore((s) => s.setPlayheadMs);
   const detachAudio = useEditorStore((s) => s.detachAudio);
   const detectSilenceForClip = useEditorStore((s) => s.detectSilenceForClip);
   const autoCutSilencesForClip = useEditorStore((s) => s.autoCutSilencesForClip);
@@ -86,7 +104,42 @@ export const Inspector: React.FC = () => {
   const durationMs = getClipDurationMs(clip);
   const isTextClip = selectedTrack.trackType === 'text' || Boolean(clip.text);
   const isAudioCapable = selectedTrack.trackType === 'video' || selectedTrack.trackType === 'audio';
+  const isVisualClip = selectedTrack.trackType === 'video' || isTextClip;
   const silences = clip.assetId ? detectedSilences[clip.assetId] ?? [] : [];
+  const keyframes = clip.keyframes ?? [];
+  const clipLocalMs = Math.max(0, Math.min(durationMs, project.playheadMs - clip.timelineStartMs));
+
+  const hasKeyframeAtPlayhead = (prop: KeyframeProperty) =>
+    keyframes.some((k) => k.property === prop && Math.abs(k.timeMs - clipLocalMs) <= 40);
+
+  const toggleKeyframeAtPlayhead = (prop: KeyframeProperty, value: number) => {
+    const existing = keyframes.find(
+      (k) => k.property === prop && Math.abs(k.timeMs - clipLocalMs) <= 40
+    );
+    if (existing) {
+      deleteKeyframe(clip.id, prop, existing.timeMs);
+    } else {
+      setKeyframe(clip.id, { timeMs: clipLocalMs, property: prop, value, easing: 'easeInOut' });
+    }
+  };
+
+  const renderKfButton = (prop: KeyframeProperty, value: number, label: string) => {
+    const active = hasKeyframeAtPlayhead(prop);
+    return (
+      <button
+        type="button"
+        onClick={() => toggleKeyframeAtPlayhead(prop, value)}
+        title={active ? `Remove ${label} keyframe` : `Add ${label} keyframe at playhead`}
+        aria-label={active ? `Remove ${label} keyframe` : `Add ${label} keyframe`}
+        aria-pressed={active}
+        className={`h-4 w-4 rounded-[2px] flex items-center justify-center transition-colors ${
+          active ? 'text-[#4F8FF7]' : 'text-[#767680] hover:text-[#EAEAEF]'
+        }`}
+      >
+        <Diamond className={`w-2.5 h-2.5 ${active ? 'fill-current' : ''}`} />
+      </button>
+    );
+  };
 
   return (
     <aside
@@ -510,6 +563,385 @@ export const Inspector: React.FC = () => {
                 </div>
               </div>
             )}
+          </section>
+        )}
+
+        {/* TRANSFORM Section */}
+        {isVisualClip && (
+          <section className="px-3 py-3 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[#8A8A94]">
+                Transform
+              </h3>
+              <button
+                type="button"
+                onClick={() => updateClipTransform(clip.id, defaultTransform())}
+                title="Reset Transform"
+                aria-label="Reset Transform"
+                className="h-5 px-1.5 rounded-[2px] hover:bg-[#232327] text-[10px] text-[#8A8A94] hover:text-[#EAEAEF] flex items-center gap-1"
+              >
+                <RotateCcw className="w-2.5 h-2.5" />
+                <span>Reset</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <label htmlFor="inspector-tx" className="text-[#9E9EA8]">
+                    Pos X
+                  </label>
+                  {renderKfButton('x', clip.transform.x, 'Position X')}
+                </div>
+                <input
+                  id="inspector-tx"
+                  type="number"
+                  value={Math.round(clip.transform.x)}
+                  onChange={(e) =>
+                    updateClipTransform(clip.id, {
+                      ...clip.transform,
+                      x: Number(e.target.value) || 0,
+                    })
+                  }
+                  className="w-full h-7 rounded-[3px] bg-[#0E0E10] border border-[#27272C] px-2 font-mono text-[11px] text-[#EAEAEF] tabular-nums"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <label htmlFor="inspector-ty" className="text-[#9E9EA8]">
+                    Pos Y
+                  </label>
+                  {renderKfButton('y', clip.transform.y, 'Position Y')}
+                </div>
+                <input
+                  id="inspector-ty"
+                  type="number"
+                  value={Math.round(clip.transform.y)}
+                  onChange={(e) =>
+                    updateClipTransform(clip.id, {
+                      ...clip.transform,
+                      y: Number(e.target.value) || 0,
+                    })
+                  }
+                  className="w-full h-7 rounded-[3px] bg-[#0E0E10] border border-[#27272C] px-2 font-mono text-[11px] text-[#EAEAEF] tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <label htmlFor="inspector-sx" className="text-[#9E9EA8]">
+                    Scale X
+                  </label>
+                  <div className="flex items-center gap-1">
+                    <span className="font-mono text-[10px] text-[#EAEAEF] tabular-nums">
+                      {Math.round(clip.transform.scaleX * 100)}%
+                    </span>
+                    {renderKfButton('scaleX', clip.transform.scaleX, 'Scale X')}
+                  </div>
+                </div>
+                <input
+                  id="inspector-sx"
+                  type="range"
+                  min={0.1}
+                  max={3}
+                  step={0.05}
+                  value={clip.transform.scaleX}
+                  onChange={(e) =>
+                    updateClipTransform(clip.id, {
+                      ...clip.transform,
+                      scaleX: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <label htmlFor="inspector-sy" className="text-[#9E9EA8]">
+                    Scale Y
+                  </label>
+                  <div className="flex items-center gap-1">
+                    <span className="font-mono text-[10px] text-[#EAEAEF] tabular-nums">
+                      {Math.round(clip.transform.scaleY * 100)}%
+                    </span>
+                    {renderKfButton('scaleY', clip.transform.scaleY, 'Scale Y')}
+                  </div>
+                </div>
+                <input
+                  id="inspector-sy"
+                  type="range"
+                  min={0.1}
+                  max={3}
+                  step={0.05}
+                  value={clip.transform.scaleY}
+                  onChange={(e) =>
+                    updateClipTransform(clip.id, {
+                      ...clip.transform,
+                      scaleY: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <label htmlFor="inspector-rot" className="text-[#9E9EA8]">
+                    Rotation
+                  </label>
+                  <div className="flex items-center gap-1">
+                    <span className="font-mono text-[10px] text-[#EAEAEF] tabular-nums">
+                      {Math.round(clip.transform.rotation)}°
+                    </span>
+                    {renderKfButton('rotation', clip.transform.rotation, 'Rotation')}
+                  </div>
+                </div>
+                <input
+                  id="inspector-rot"
+                  type="range"
+                  min={-180}
+                  max={180}
+                  step={1}
+                  value={clip.transform.rotation}
+                  onChange={(e) =>
+                    updateClipTransform(clip.id, {
+                      ...clip.transform,
+                      rotation: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <label htmlFor="inspector-opacity" className="text-[#9E9EA8]">
+                    Opacity
+                  </label>
+                  <div className="flex items-center gap-1">
+                    <span className="font-mono text-[10px] text-[#EAEAEF] tabular-nums">
+                      {Math.round(clip.transform.opacity * 100)}%
+                    </span>
+                    {renderKfButton('opacity', clip.transform.opacity, 'Opacity')}
+                  </div>
+                </div>
+                <input
+                  id="inspector-opacity"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={clip.transform.opacity}
+                  onChange={(e) =>
+                    updateClipTransform(clip.id, {
+                      ...clip.transform,
+                      opacity: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full"
+                />
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* COLOR Section */}
+        {selectedTrack.trackType === 'video' && (
+          <section className="px-3 py-3 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[#8A8A94]">
+                Color
+              </h3>
+              <button
+                type="button"
+                onClick={() => updateClipColor(clip.id, defaultColorAdjust())}
+                title="Reset Color"
+                aria-label="Reset Color"
+                className="h-5 px-1.5 rounded-[2px] hover:bg-[#232327] text-[10px] text-[#8A8A94] hover:text-[#EAEAEF] flex items-center gap-1"
+              >
+                <RotateCcw className="w-2.5 h-2.5" />
+                <span>Reset</span>
+              </button>
+            </div>
+
+            {(
+              [
+                ['brightness', 'Brightness', clip.color.brightness],
+                ['contrast', 'Contrast', clip.color.contrast],
+                ['saturation', 'Saturation', clip.color.saturation],
+              ] as const
+            ).map(([prop, label, val]) => (
+              <div key={prop} className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <label htmlFor={`inspector-${prop}`} className="text-[#9E9EA8]">
+                    {label}
+                  </label>
+                  <div className="flex items-center gap-1">
+                    <span className="font-mono text-[10px] text-[#EAEAEF] tabular-nums">
+                      {Math.round(val * 100)}%
+                    </span>
+                    {renderKfButton(prop, val, label)}
+                  </div>
+                </div>
+                <input
+                  id={`inspector-${prop}`}
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  value={val}
+                  onChange={(e) =>
+                    updateClipColor(clip.id, {
+                      ...clip.color,
+                      [prop]: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full"
+                />
+              </div>
+            ))}
+          </section>
+        )}
+
+        {/* TRANSITIONS Section */}
+        {isVisualClip && (
+          <section className="px-3 py-3 space-y-2.5">
+            <h3 className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[#8A8A94]">
+              Transitions
+            </h3>
+
+            {(
+              [
+                ['in', 'Transition In', clip.transitionIn ?? null],
+                ['out', 'Transition Out', clip.transitionOut ?? null],
+              ] as const
+            ).map(([pos, label, tr]) => (
+              <div key={pos} className="grid grid-cols-[1fr_72px] gap-1.5 items-end">
+                <div className="space-y-1">
+                  <label htmlFor={`inspector-tr-${pos}`} className="text-[11px] text-[#9E9EA8]">
+                    {label}
+                  </label>
+                  <select
+                    id={`inspector-tr-${pos}`}
+                    value={tr?.transitionType ?? 'none'}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === 'none') {
+                        removeTransition(clip.id, pos);
+                      } else {
+                        addTransition(
+                          clip.id,
+                          pos,
+                          val as TransitionType,
+                          tr?.durationMs ?? 500
+                        );
+                      }
+                    }}
+                    className="w-full h-7 rounded-[3px] bg-[#0E0E10] border border-[#27272C] px-1.5 text-[11px] text-[#EAEAEF]"
+                  >
+                    <option value="none">None</option>
+                    <option value="crossfade">Crossfade</option>
+                    <option value="dissolve">Dissolve</option>
+                    <option value="wipeLeft">Wipe Left</option>
+                    <option value="wipeRight">Wipe Right</option>
+                    <option value="slideLeft">Slide Left</option>
+                    <option value="slideRight">Slide Right</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor={`inspector-tr-dur-${pos}`}
+                    className="text-[10px] text-[#767680]"
+                  >
+                    ms
+                  </label>
+                  <input
+                    id={`inspector-tr-dur-${pos}`}
+                    type="number"
+                    disabled={!tr}
+                    min={100}
+                    max={5000}
+                    step={50}
+                    value={tr?.durationMs ?? 500}
+                    onChange={(e) => {
+                      if (!tr) return;
+                      addTransition(
+                        clip.id,
+                        pos,
+                        tr.transitionType,
+                        Math.max(100, Number(e.target.value) || 500)
+                      );
+                    }}
+                    className="w-full h-7 rounded-[3px] bg-[#0E0E10] border border-[#27272C] disabled:opacity-40 px-1.5 font-mono text-[11px] text-[#EAEAEF] tabular-nums"
+                  />
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
+
+        {/* KEYFRAMES Section */}
+        {keyframes.length > 0 && (
+          <section className="px-3 py-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[#8A8A94]">
+                Keyframes ({keyframes.length})
+              </h3>
+            </div>
+            <div className="divide-y divide-[#27272C] border border-[#27272C] rounded-[3px] bg-[#0E0E10]">
+              {keyframes.map((kf, idx) => (
+                <div
+                  key={`${kf.property}-${kf.timeMs}-${idx}`}
+                  className="px-2 py-1.5 flex items-center justify-between gap-1.5 text-[10px]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setPlayheadMs(clip.timelineStartMs + kf.timeMs, true)}
+                    title="Jump playhead to keyframe"
+                    className="text-left min-w-0 hover:text-[#4F8FF7] transition-colors"
+                  >
+                    <span className="font-mono text-[#EAEAEF]">{kf.property}</span>
+                    <span className="font-mono text-[#8A8A94] ml-1.5 tabular-nums">
+                      @{formatDuration(kf.timeMs)}
+                    </span>
+                  </button>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <select
+                      aria-label={`Easing for ${kf.property} keyframe`}
+                      value={kf.easing}
+                      onChange={(e) =>
+                        setKeyframe(clip.id, {
+                          ...kf,
+                          easing: e.target.value as EasingType,
+                        })
+                      }
+                      className="h-5 rounded-[2px] bg-[#1B1B1E] border border-[#27272C] px-1 text-[10px] text-[#9E9EA8]"
+                    >
+                      <option value="linear">Linear</option>
+                      <option value="easeIn">Ease In</option>
+                      <option value="easeOut">Ease Out</option>
+                      <option value="easeInOut">Ease In-Out</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => deleteKeyframe(clip.id, kf.property, kf.timeMs)}
+                      aria-label={`Delete ${kf.property} keyframe`}
+                      className="h-5 w-5 rounded-[2px] hover:bg-[#232327] text-[#767680] hover:text-[#E5484D] flex items-center justify-center"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
           </section>
         )}
       </div>

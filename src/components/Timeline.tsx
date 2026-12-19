@@ -540,6 +540,50 @@ export const Timeline: React.FC = () => {
                           <ClipWaveform peaks={asset.waveformPeaks} color={meta.waveColor} />
                         )}
 
+                        {/* Transition In / Out Diagonal Indicators */}
+                        {clip.transitionIn && clip.transitionIn.durationMs > 0 && (
+                          <svg
+                            viewBox="0 0 100 100"
+                            preserveAspectRatio="none"
+                            style={{
+                              width: Math.min(widthPx * 0.45, Math.max(12, msToPx(clip.transitionIn.durationMs))),
+                            }}
+                            className="absolute left-0 top-4 bottom-0 h-[calc(100%-16px)] pointer-events-none z-10"
+                            aria-hidden="true"
+                          >
+                            <polygon points="0,100 100,0 0,0" fill="rgba(234, 234, 239, 0.16)" />
+                            <line x1="0" y1="100" x2="100" y2="0" stroke="rgba(234, 234, 239, 0.45)" strokeWidth="2" />
+                          </svg>
+                        )}
+                        {clip.transitionOut && clip.transitionOut.durationMs > 0 && (
+                          <svg
+                            viewBox="0 0 100 100"
+                            preserveAspectRatio="none"
+                            style={{
+                              width: Math.min(widthPx * 0.45, Math.max(12, msToPx(clip.transitionOut.durationMs))),
+                            }}
+                            className="absolute right-0 top-4 bottom-0 h-[calc(100%-16px)] pointer-events-none z-10"
+                            aria-hidden="true"
+                          >
+                            <polygon points="0,0 100,0 100,100" fill="rgba(234, 234, 239, 0.16)" />
+                            <line x1="0" y1="0" x2="100" y2="100" stroke="rgba(234, 234, 239, 0.45)" strokeWidth="2" />
+                          </svg>
+                        )}
+
+                        {/* Keyframe Diamond Markers */}
+                        {clip.keyframes && clip.keyframes.length > 0 && (
+                          <div className="absolute inset-x-0 bottom-0.5 h-2.5 pointer-events-none z-15">
+                            {clip.keyframes.map((kf, kIdx) => (
+                              <div
+                                key={`${kf.property}-${kf.timeMs}-${kIdx}`}
+                                style={{ left: Math.max(4, Math.min(widthPx - 6, msToPx(kf.timeMs))) }}
+                                className="absolute bottom-0.5 -ml-1 w-1.5 h-1.5 rotate-45 bg-[#4F8FF7] border border-[#0E0E10]"
+                                title={`${kf.property} @ ${formatDuration(kf.timeMs)}`}
+                              />
+                            ))}
+                          </div>
+                        )}
+
                         {/* Detected Silence Highlights */}
                         {silences.map((seg, idx) => {
                           if (seg.endMs <= clip.sourceInMs || seg.startMs >= clip.sourceOutMs) {

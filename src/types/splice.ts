@@ -2,6 +2,64 @@ export type MediaType = 'video' | 'audio' | 'image';
 export type TrackType = 'video' | 'audio' | 'text';
 export type TextAlign = 'left' | 'center' | 'right';
 
+export type TransitionType =
+  | 'crossfade'
+  | 'dissolve'
+  | 'wipeLeft'
+  | 'wipeRight'
+  | 'slideLeft'
+  | 'slideRight';
+
+export interface Transition {
+  id: string;
+  transitionType: TransitionType;
+  durationMs: number;
+}
+
+export type EasingType = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut';
+
+export type KeyframeProperty =
+  | 'x'
+  | 'y'
+  | 'scaleX'
+  | 'scaleY'
+  | 'rotation'
+  | 'opacity'
+  | 'brightness'
+  | 'contrast'
+  | 'saturation'
+  | 'volume';
+
+export interface Keyframe {
+  timeMs: number;
+  property: KeyframeProperty;
+  value: number;
+  easing: EasingType;
+}
+
+export type ExportPreset = 'youtube1080p' | 'fourK' | 'vertical9x16' | 'custom';
+export type ExportCodec = 'h264' | 'h265';
+
+export interface ExportSettings {
+  outputPath: string;
+  preset: ExportPreset;
+  width: number;
+  height: number;
+  fps: number;
+  codec: ExportCodec;
+  crf: number;
+  audioBitrateKbps: number;
+}
+
+export interface ExportProgress {
+  percent: number;
+  currentMs: number;
+  totalMs: number;
+  status: 'running' | 'done' | 'cancelled' | 'error' | string;
+  outputPath: string;
+  error?: string | null;
+}
+
 export interface ProjectSettings {
   width: number;
   height: number;
@@ -68,6 +126,9 @@ export interface Clip {
   text?: TextOverlay | null;
   transform: Transform;
   color: ColorAdjust;
+  transitionIn?: Transition | null;
+  transitionOut?: Transition | null;
+  keyframes?: Keyframe[];
 }
 
 export interface Track {
@@ -198,6 +259,16 @@ export type TimelineCommand =
     }
   | { type: 'setClipTransform'; clipId: string; transform: Transform }
   | { type: 'setClipColor'; clipId: string; color: ColorAdjust }
+  | {
+      type: 'addTransition';
+      clipId: string;
+      position: 'in' | 'out';
+      transitionType: TransitionType;
+      durationMs: number;
+    }
+  | { type: 'removeTransition'; clipId: string; position: 'in' | 'out' }
+  | { type: 'setKeyframe'; clipId: string; keyframe: Keyframe }
+  | { type: 'deleteKeyframe'; clipId: string; property: KeyframeProperty; timeMs: number }
   | { type: 'setPlayhead'; positionMs: number }
   | { type: 'addAsset'; asset: MediaAsset }
   | { type: 'renameProject'; name: string }
@@ -221,10 +292,37 @@ export function defaultTextOverlay(content = 'New Title'): TextOverlay {
     fontFamily: 'Inter',
     fontSize: 48,
     color: '#ffffff',
-    bgColor: 'rgba(11, 13, 16, 0.72)',
+    bgColor: 'rgba(14, 14, 16, 0.78)',
     x: 0.5,
     y: 0.85,
     align: 'center',
+  };
+}
+
+export function getExportPresetDimensions(preset: ExportPreset): { width: number; height: number } {
+  switch (preset) {
+    case 'fourK':
+      return { width: 3840, height: 2160 };
+    case 'vertical9x16':
+      return { width: 1080, height: 1920 };
+    case 'youtube1080p':
+    case 'custom':
+    default:
+      return { width: 1920, height: 1080 };
+  }
+}
+
+export function createDefaultExportSettings(projectName = 'output'): ExportSettings {
+  const safeName = projectName.replace(/[^a-zA-Z0-9_-]+/g, '_').toLowerCase() || 'output';
+  return {
+    outputPath: `${safeName}.mp4`,
+    preset: 'youtube1080p',
+    width: 1920,
+    height: 1080,
+    fps: 30,
+    codec: 'h264',
+    crf: 20,
+    audioBitrateKbps: 192,
   };
 }
 

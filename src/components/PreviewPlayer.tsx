@@ -52,7 +52,7 @@ export const PreviewPlayer: React.FC = () => {
 
     for (const asset of project.assets) {
       if (pool.has(asset.id)) continue;
-      resolveMediaSrc(asset.proxyPath || asset.path).then((src) => {
+      resolveMediaSrc(asset.proxyPath || asset.path, asset.id).then((src) => {
         if (cancelled || !src) return;
         if (asset.mediaType === 'image') {
           const img = new Image();

@@ -3,6 +3,8 @@ import {
   type CaptureFrameRequest,
   type CaptureStoryboardRequest,
   type Clip,
+  type ExportProgress,
+  type ExportSettings,
   type FrameCapturePayload,
   type HistoryStatus,
   type McpStatus,
@@ -24,12 +26,15 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-export async function resolveMediaSrc(path: string): Promise<string> {
+export async function resolveMediaSrc(path: string, assetId?: string): Promise<string> {
   if (!path) return '';
   if (path.startsWith('blob:') || path.startsWith('http://') || path.startsWith('https://') || path.startsWith('data:')) {
     return path;
   }
   if (isTauriRuntime()) {
+    if (assetId) {
+      return `http://127.0.0.1:41920/api/media/${encodeURIComponent(assetId)}`;
+    }
     const { convertFileSrc } = await import('@tauri-apps/api/core');
     return convertFileSrc(path);
   }
@@ -347,6 +352,67 @@ function applyMockCommandInternal(project: Project, cmd: TimelineCommand): void 
       }
       break;
     }
+    case 'addTransition': {
+      for (const t of project.tracks) {
+        const clip = t.clips.find((c) => c.id === cmd.clipId);
+        if (!clip) continue;
+        const transition = {
+          id: makeId('tr'),
+          transitionType: cmd.transitionType,
+          durationMs: Math.max(100, Math.round(cmd.durationMs)),
+        };
+        if (cmd.position === 'out') {
+          clip.transitionOut = transition;
+        } else {
+          clip.transitionIn = transition;
+        }
+        break;
+      }
+      break;
+    }
+    case 'removeTransition': {
+      for (const t of project.tracks) {
+        const clip = t.clips.find((c) => c.id === cmd.clipId);
+        if (!clip) continue;
+        if (cmd.position === 'out') {
+          clip.transitionOut = null;
+        } else {
+          clip.transitionIn = null;
+        }
+        break;
+      }
+      break;
+    }
+    case 'setKeyframe': {
+      for (const t of project.tracks) {
+        const clip = t.clips.find((c) => c.id === cmd.clipId);
+        if (!clip) continue;
+        const list = clip.keyframes ? [...clip.keyframes] : [];
+        const existingIdx = list.findIndex(
+          (k) => k.property === cmd.keyframe.property && k.timeMs === cmd.keyframe.timeMs
+        );
+        if (existingIdx >= 0) {
+          list[existingIdx] = { ...cmd.keyframe };
+        } else {
+          list.push({ ...cmd.keyframe });
+        }
+        list.sort((a, b) => a.timeMs - b.timeMs);
+        clip.keyframes = list;
+        break;
+      }
+      break;
+    }
+    case 'deleteKeyframe': {
+      for (const t of project.tracks) {
+        const clip = t.clips.find((c) => c.id === cmd.clipId);
+        if (!clip || !clip.keyframes) continue;
+        clip.keyframes = clip.keyframes.filter(
+          (k) => !(k.property === cmd.property && k.timeMs === cmd.timeMs)
+        );
+        break;
+      }
+      break;
+    }
     case 'setPlayhead': {
       project.playheadMs = Math.max(0, Math.round(cmd.positionMs));
       break;
@@ -436,6 +502,33 @@ export function toRustCommand(cmd: TimelineCommand): Record<string, unknown> {
       return { type: 'setClipTransform', clip_id: cmd.clipId, transform: cmd.transform };
     case 'setClipColor':
       return { type: 'setClipColor', clip_id: cmd.clipId, color: cmd.color };
+    case 'addTransition':
+      return {
+        type: 'addTransition',
+        clip_id: cmd.clipId,
+        position: cmd.position,
+        transition_type: cmd.transitionType,
+        duration_ms: Math.max(100, Math.round(cmd.durationMs)),
+      };
+    case 'removeTransition':
+      return {
+        type: 'removeTransition',
+        clip_id: cmd.clipId,
+        position: cmd.position,
+      };
+    case 'setKeyframe':
+      return {
+        type: 'setKeyframe',
+        clip_id: cmd.clipId,
+        keyframe: cmd.keyframe,
+      };
+    case 'deleteKeyframe':
+      return {
+        type: 'deleteKeyframe',
+        clip_id: cmd.clipId,
+        property: cmd.property,
+        time_ms: Math.max(0, Math.round(cmd.timeMs)),
+      };
     case 'setPlayhead':
       return { type: 'setPlayhead', position_ms: Math.max(0, Math.round(cmd.positionMs)) };
     case 'addAsset':
@@ -695,6 +788,19 @@ export async function submitFrameCapture(payload: FrameCapturePayload): Promise<
   }
 }
 
+export async function startExport(settings: ExportSettings): Promise<string> {
+  if (isTauriRuntime()) {
+    return invokeTauri<string>('start_export', { settings });
+  }
+  return settings.outputPath;
+}
+
+export async function cancelExport(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invokeTauri<void>('cancel_export');
+  }
+}
+
 // ============================================================================
 // Native Dialog Helpers
 // ============================================================================
@@ -745,6 +851,16 @@ export async function pickExportSrtDialog(defaultName: string): Promise<string |
   return selected ?? null;
 }
 
+export async function pickExportVideoDialog(defaultName: string): Promise<string | null> {
+  if (!isTauriRuntime()) return `${defaultName}.mp4`;
+  const { save } = await import('@tauri-apps/plugin-dialog');
+  const selected = await save({
+    defaultPath: `${defaultName}.mp4`,
+    filters: [{ name: 'MP4 Video', extensions: ['mp4'] }],
+  });
+  return selected ?? null;
+}
+
 // ============================================================================
 // Tauri Event Subscription Bridge
 // ============================================================================
@@ -755,6 +871,7 @@ export interface TauriEventHandlers {
   onSeekPlayhead?: (playheadMs: number) => void;
   onCaptureFrame?: (req: CaptureFrameRequest) => void;
   onCaptureStoryboard?: (req: CaptureStoryboardRequest) => void;
+  onExportProgress?: (progress: ExportProgress) => void;
 }
 
 export async function subscribeToTauriEvents(handlers: TauriEventHandlers): Promise<() => void> {
@@ -799,6 +916,13 @@ export async function subscribeToTauriEvents(handlers: TauriEventHandlers): Prom
     unlisteners.push(
       await listen<CaptureStoryboardRequest>('splice://capture-storyboard', (e) =>
         handlers.onCaptureStoryboard?.(e.payload)
+      )
+    );
+  }
+  if (handlers.onExportProgress) {
+    unlisteners.push(
+      await listen<ExportProgress>('splice://export-progress', (e) =>
+        handlers.onExportProgress?.(e.payload)
       )
     );
   }

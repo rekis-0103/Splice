@@ -1,4 +1,14 @@
-import type { Clip, Project, Track } from '../types/splice';
+import type {
+  Clip,
+  ColorAdjust,
+  EasingType,
+  Keyframe,
+  KeyframeProperty,
+  Project,
+  Track,
+  Transform,
+  TransitionType,
+} from '../types/splice';
 import { formatTimecode, getClipDurationMs, getClipEndMs } from './timecode';
 
 export interface ActiveClipItem {
@@ -9,6 +19,151 @@ export interface ActiveClipItem {
 }
 
 export type MediaElementMap = Map<string, HTMLVideoElement | HTMLImageElement>;
+
+export interface TransitionVisualState {
+  alphaMultiplier: number;
+  offsetXFraction: number;
+  clipRect: { x: number; y: number; w: number; h: number } | null;
+}
+
+/**
+ * Apply easing curve to normalized progress t in [0, 1].
+ */
+export function applyEasing(t: number, easing: EasingType): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  switch (easing) {
+    case 'easeIn':
+      return clamped * clamped;
+    case 'easeOut':
+      return 1 - (1 - clamped) * (1 - clamped);
+    case 'easeInOut':
+      return clamped < 0.5
+        ? 2 * clamped * clamped
+        : 1 - Math.pow(-2 * clamped + 2, 2) / 2;
+    case 'linear':
+    default:
+      return clamped;
+  }
+}
+
+/**
+ * Evaluate a single keyframed property at clip-local time `clipLocalMs`.
+ */
+export function evaluateKeyframe(
+  keyframes: Keyframe[] | undefined,
+  property: KeyframeProperty,
+  clipLocalMs: number,
+  fallback: number
+): number {
+  if (!keyframes || keyframes.length === 0) return fallback;
+  const matching = keyframes
+    .filter((kf) => kf.property === property)
+    .sort((a, b) => a.timeMs - b.timeMs);
+
+  if (matching.length === 0) return fallback;
+  if (clipLocalMs <= matching[0].timeMs) return matching[0].value;
+  const last = matching[matching.length - 1];
+  if (clipLocalMs >= last.timeMs) return last.value;
+
+  for (let i = 0; i < matching.length - 1; i++) {
+    const a = matching[i];
+    const b = matching[i + 1];
+    if (clipLocalMs >= a.timeMs && clipLocalMs <= b.timeMs) {
+      const span = b.timeMs - a.timeMs;
+      if (span <= 0) return b.value;
+      const rawT = (clipLocalMs - a.timeMs) / span;
+      const easedT = applyEasing(rawT, b.easing || a.easing || 'linear');
+      return a.value + (b.value - a.value) * easedT;
+    }
+  }
+  return fallback;
+}
+
+export function evaluateClipTransform(clip: Clip, clipLocalMs: number): Transform {
+  const kfs = clip.keyframes;
+  return {
+    x: evaluateKeyframe(kfs, 'x', clipLocalMs, clip.transform.x),
+    y: evaluateKeyframe(kfs, 'y', clipLocalMs, clip.transform.y),
+    scaleX: evaluateKeyframe(kfs, 'scaleX', clipLocalMs, clip.transform.scaleX),
+    scaleY: evaluateKeyframe(kfs, 'scaleY', clipLocalMs, clip.transform.scaleY),
+    rotation: evaluateKeyframe(kfs, 'rotation', clipLocalMs, clip.transform.rotation),
+    opacity: evaluateKeyframe(kfs, 'opacity', clipLocalMs, clip.transform.opacity),
+  };
+}
+
+export function evaluateClipColor(clip: Clip, clipLocalMs: number): ColorAdjust {
+  const kfs = clip.keyframes;
+  return {
+    brightness: evaluateKeyframe(kfs, 'brightness', clipLocalMs, clip.color.brightness),
+    contrast: evaluateKeyframe(kfs, 'contrast', clipLocalMs, clip.color.contrast),
+    saturation: evaluateKeyframe(kfs, 'saturation', clipLocalMs, clip.color.saturation),
+  };
+}
+
+export function evaluateClipVolume(clip: Clip, clipLocalMs: number): number {
+  return evaluateKeyframe(clip.keyframes, 'volume', clipLocalMs, clip.audio.volume);
+}
+
+/**
+ * Evaluate visual transition state (alpha, wipe clip rect, slide offset)
+ * for a clip's `transitionIn` and `transitionOut` at `clipLocalMs`.
+ */
+export function evaluateTransitionState(
+  clip: Clip,
+  clipLocalMs: number,
+  canvasW: number,
+  canvasH: number
+): TransitionVisualState {
+  const durationMs = getClipDurationMs(clip);
+  let alphaMultiplier = 1;
+  let offsetXFraction = 0;
+  let clipRect: { x: number; y: number; w: number; h: number } | null = null;
+
+  const applyOne = (type: TransitionType, progress: number, isOut: boolean) => {
+    const p = Math.max(0, Math.min(1, progress));
+    const vis = isOut ? 1 - p : p; // 0 -> hidden, 1 -> fully visible
+    switch (type) {
+      case 'crossfade':
+      case 'dissolve':
+        alphaMultiplier *= vis;
+        break;
+      case 'wipeLeft': {
+        const w = Math.max(0, canvasW * vis);
+        clipRect = isOut
+          ? { x: canvasW - w, y: 0, w, h: canvasH }
+          : { x: 0, y: 0, w, h: canvasH };
+        break;
+      }
+      case 'wipeRight': {
+        const w = Math.max(0, canvasW * vis);
+        clipRect = isOut
+          ? { x: 0, y: 0, w, h: canvasH }
+          : { x: canvasW - w, y: 0, w, h: canvasH };
+        break;
+      }
+      case 'slideLeft':
+        offsetXFraction += isOut ? -p : 1 - p;
+        break;
+      case 'slideRight':
+        offsetXFraction += isOut ? p : -(1 - p);
+        break;
+    }
+  };
+
+  if (clip.transitionIn && clip.transitionIn.durationMs > 0 && clipLocalMs < clip.transitionIn.durationMs) {
+    applyOne(clip.transitionIn.transitionType, clipLocalMs / clip.transitionIn.durationMs, false);
+  }
+  if (
+    clip.transitionOut &&
+    clip.transitionOut.durationMs > 0 &&
+    durationMs - clipLocalMs < clip.transitionOut.durationMs
+  ) {
+    const elapsedOut = clip.transitionOut.durationMs - (durationMs - clipLocalMs);
+    applyOne(clip.transitionOut.transitionType, elapsedOut / clip.transitionOut.durationMs, true);
+  }
+
+  return { alphaMultiplier, offsetXFraction, clipRect };
+}
 
 /**
  * Returns all visible/active clips at `timeMs` across non-muted tracks,
@@ -42,14 +197,15 @@ export function getActiveClipsAtTime(project: Project, timeMs: number): ActiveCl
 
 /**
  * Compute effective audio gain (0..2) at `timeMs` for a clip,
- * factoring in track mute, clip mute, volume, fade-in, and fade-out.
+ * factoring in track mute, clip mute, keyframed volume, fade-in, and fade-out.
  */
 export function computeClipGainAtTime(clip: Clip, trackMuted: boolean, timeMs: number): number {
   if (trackMuted || clip.audio.muted) return 0;
-  const baseVol = Math.max(0, Math.min(2, clip.audio.volume));
   const localMs = timeMs - clip.timelineStartMs;
   const durationMs = getClipDurationMs(clip);
   if (localMs < 0 || localMs > durationMs) return 0;
+
+  const baseVol = Math.max(0, Math.min(2, evaluateClipVolume(clip, localMs)));
 
   let envelope = 1;
   if (clip.audio.fadeInMs > 0 && localMs < clip.audio.fadeInMs) {
@@ -110,8 +266,33 @@ export function renderFrameToCanvas(
   for (const { track, clip, clipLocalMs } of activeItems) {
     if (track.trackType !== 'video') continue;
 
+    const evaluatedTransform = evaluateClipTransform(clip, clipLocalMs);
+    const evaluatedColor = evaluateClipColor(clip, clipLocalMs);
+    const transition = evaluateTransitionState(clip, clipLocalMs, width, height);
+
     ctx.save();
-    ctx.globalAlpha = Math.max(0, Math.min(1, clip.transform.opacity));
+    if (transition.clipRect) {
+      ctx.beginPath();
+      ctx.rect(
+        transition.clipRect.x,
+        transition.clipRect.y,
+        transition.clipRect.w,
+        transition.clipRect.h
+      );
+      ctx.clip();
+    }
+
+    ctx.globalAlpha = Math.max(
+      0,
+      Math.min(1, evaluatedTransform.opacity * transition.alphaMultiplier)
+    );
+
+    const slideOffsetPx = transition.offsetXFraction * width;
+    const effectiveTransform: Transform = {
+      ...evaluatedTransform,
+      x: evaluatedTransform.x * scaleFactor + slideOffsetPx,
+      y: evaluatedTransform.y * scaleFactor,
+    };
 
     const el = clip.assetId ? mediaElements?.get(clip.assetId) : undefined;
     let drewMedia = false;
@@ -120,22 +301,47 @@ export function renderFrameToCanvas(
       const isVideo = typeof HTMLVideoElement !== 'undefined' && el instanceof HTMLVideoElement;
       const isImage = typeof HTMLImageElement !== 'undefined' && el instanceof HTMLImageElement;
       if (isVideo && el.readyState >= 2 && el.videoWidth > 0) {
-        drawFittedMedia(ctx, el, el.videoWidth, el.videoHeight, width, height, clip);
+        drawFittedMedia(
+          ctx,
+          el,
+          el.videoWidth,
+          el.videoHeight,
+          width,
+          height,
+          effectiveTransform,
+          evaluatedColor
+        );
         drewMedia = true;
       } else if (isImage && el.complete && el.naturalWidth > 0) {
-        drawFittedMedia(ctx, el, el.naturalWidth, el.naturalHeight, width, height, clip);
+        drawFittedMedia(
+          ctx,
+          el,
+          el.naturalWidth,
+          el.naturalHeight,
+          width,
+          height,
+          effectiveTransform,
+          evaluatedColor
+        );
         drewMedia = true;
       }
     }
 
     if (!drewMedia) {
       // Neutral matte studio slate placeholder
+      ctx.save();
+      ctx.translate(effectiveTransform.x, effectiveTransform.y);
       ctx.fillStyle = '#151517';
       ctx.fillRect(0, 0, width, height);
 
       ctx.strokeStyle = '#27272C';
       ctx.lineWidth = Math.max(1, 2 * scaleFactor);
-      ctx.strokeRect(12 * scaleFactor, 12 * scaleFactor, width - 24 * scaleFactor, height - 24 * scaleFactor);
+      ctx.strokeRect(
+        12 * scaleFactor,
+        12 * scaleFactor,
+        width - 24 * scaleFactor,
+        height - 24 * scaleFactor
+      );
 
       ctx.fillStyle = '#EAEAEF';
       ctx.font = `600 ${Math.max(12, Math.round(32 * scaleFactor))}px Inter, sans-serif`;
@@ -150,16 +356,33 @@ export function renderFrameToCanvas(
         width / 2,
         height / 2 + 22 * scaleFactor
       );
+      ctx.restore();
     }
     ctx.restore();
   }
 
   // Draw text & subtitle overlays on top
-  for (const { clip } of activeItems) {
+  for (const { clip, clipLocalMs } of activeItems) {
     if (!clip.text || !clip.text.content) continue;
     const t = clip.text;
+    const evaluatedTransform = evaluateClipTransform(clip, clipLocalMs);
+    const transition = evaluateTransitionState(clip, clipLocalMs, width, height);
+
     ctx.save();
-    ctx.globalAlpha = Math.max(0, Math.min(1, clip.transform.opacity));
+    if (transition.clipRect) {
+      ctx.beginPath();
+      ctx.rect(
+        transition.clipRect.x,
+        transition.clipRect.y,
+        transition.clipRect.w,
+        transition.clipRect.h
+      );
+      ctx.clip();
+    }
+    ctx.globalAlpha = Math.max(
+      0,
+      Math.min(1, evaluatedTransform.opacity * transition.alphaMultiplier)
+    );
 
     const fontSize = Math.max(10, Math.round(t.fontSize * scaleFactor));
     ctx.font = `600 ${fontSize}px "${t.fontFamily}", Inter, sans-serif`;
@@ -168,7 +391,8 @@ export function renderFrameToCanvas(
 
     const lines = t.content.split('\n');
     const lineHeight = fontSize * 1.3;
-    const anchorX = Math.max(0, Math.min(1, t.x)) * width;
+    const anchorX =
+      Math.max(0, Math.min(1, t.x)) * width + transition.offsetXFraction * width;
     const anchorY = Math.max(0, Math.min(1, t.y)) * height;
     const totalHeight = lines.length * lineHeight;
 
@@ -213,7 +437,8 @@ function drawFittedMedia(
   srcH: number,
   dstW: number,
   dstH: number,
-  clip: Clip
+  transform: Transform,
+  color: ColorAdjust
 ): void {
   const srcRatio = srcW / srcH;
   const dstRatio = dstW / dstH;
@@ -225,13 +450,13 @@ function drawFittedMedia(
     drawW = dstH * srcRatio;
   }
 
-  ctx.translate(dstW / 2 + clip.transform.x, dstH / 2 + clip.transform.y);
-  ctx.rotate((clip.transform.rotation * Math.PI) / 180);
-  ctx.scale(clip.transform.scaleX, clip.transform.scaleY);
+  ctx.translate(dstW / 2 + transform.x, dstH / 2 + transform.y);
+  ctx.rotate((transform.rotation * Math.PI) / 180);
+  ctx.scale(transform.scaleX, transform.scaleY);
 
-  const b = clip.color.brightness;
-  const c = clip.color.contrast;
-  const s = clip.color.saturation;
+  const b = color.brightness;
+  const c = color.contrast;
+  const s = color.saturation;
   if (b !== 1 || c !== 1 || s !== 1) {
     ctx.filter = `brightness(${b}) contrast(${c}) saturate(${s})`;
   }
@@ -261,7 +486,8 @@ function drawRoundedRect(
 }
 
 /**
- * Seek all active video elements to `timeMs` (used before offscreen AI capture).
+ * Wait for a video element to decode at least its current frame (`loadeddata`),
+ * then seek to `timeMs` (used before offscreen AI Vision capture).
  */
 export async function seekMediaElementsToTime(
   project: Project,
@@ -278,28 +504,52 @@ export async function seekMediaElementsToTime(
     if (!el || !(typeof HTMLVideoElement !== 'undefined' && el instanceof HTMLVideoElement)) {
       continue;
     }
-    const targetSec = Math.max(0, sourceTimeMs / 1000);
-    if (Math.abs(el.currentTime - targetSec) < 0.02) continue;
 
     promises.push(
-      new Promise<void>((resolve) => {
-        const timeout = window.setTimeout(() => {
-          el.removeEventListener('seeked', onSeeked);
-          resolve();
-        }, 600);
-        const onSeeked = () => {
-          window.clearTimeout(timeout);
-          el.removeEventListener('seeked', onSeeked);
-          resolve();
-        };
-        el.addEventListener('seeked', onSeeked, { once: true });
-        try {
-          el.currentTime = targetSec;
-        } catch {
-          window.clearTimeout(timeout);
-          resolve();
+      (async () => {
+        // Ensure first decoded frame is ready before seeking
+        if (el.readyState < 2) {
+          await new Promise<void>((resolve) => {
+            const loadTimeout = window.setTimeout(() => {
+              el.removeEventListener('loadeddata', onLoaded);
+              resolve();
+            }, 1500);
+            const onLoaded = () => {
+              window.clearTimeout(loadTimeout);
+              el.removeEventListener('loadeddata', onLoaded);
+              resolve();
+            };
+            el.addEventListener('loadeddata', onLoaded, { once: true });
+            try {
+              if (el.readyState === 0) el.load();
+            } catch {
+              // ignore
+            }
+          });
         }
-      })
+
+        const targetSec = Math.max(0, sourceTimeMs / 1000);
+        if (Math.abs(el.currentTime - targetSec) < 0.02) return;
+
+        await new Promise<void>((resolve) => {
+          const timeout = window.setTimeout(() => {
+            el.removeEventListener('seeked', onSeeked);
+            resolve();
+          }, 1200);
+          const onSeeked = () => {
+            window.clearTimeout(timeout);
+            el.removeEventListener('seeked', onSeeked);
+            resolve();
+          };
+          el.addEventListener('seeked', onSeeked, { once: true });
+          try {
+            el.currentTime = targetSec;
+          } catch {
+            window.clearTimeout(timeout);
+            resolve();
+          }
+        });
+      })()
     );
   }
 

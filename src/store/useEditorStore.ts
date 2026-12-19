@@ -4,7 +4,12 @@ import {
   type AiActivityEntry,
   type AudioSettings,
   type Clip,
+  type ColorAdjust,
+  type ExportProgress,
+  type ExportSettings,
   type HistoryStatus,
+  type Keyframe,
+  type KeyframeProperty,
   type McpStatus,
   type MediaAsset,
   type Project,
@@ -13,6 +18,8 @@ import {
   type TimelineCommand,
   type Track,
   type TrackType,
+  type Transform,
+  type TransitionType,
   createEmptyProject,
   defaultAudioSettings,
   defaultColorAdjust,
@@ -36,6 +43,8 @@ export interface EditorState {
   activeLeftTab: 'media' | 'subtitles';
   showMcpModal: boolean;
   showAiDrawer: boolean;
+  showExportModal: boolean;
+  exportProgress: ExportProgress | null;
   detectedSilences: Record<string, SilenceSegment[]>;
   isDetectingSilence: boolean;
   toast: string | null;
@@ -80,6 +89,25 @@ export interface EditorState {
   detachAudio: (clipId: string) => Promise<void>;
   detectSilenceForClip: (clip: Clip, thresholdDb?: number, minDurationMs?: number) => Promise<SilenceSegment[]>;
   autoCutSilencesForClip: (clip: Clip) => Promise<void>;
+
+  // Transform, Color, Transitions, Keyframes (M3)
+  updateClipTransform: (clipId: string, transform: Transform) => Promise<void>;
+  updateClipColor: (clipId: string, color: ColorAdjust) => Promise<void>;
+  addTransition: (
+    clipId: string,
+    position: 'in' | 'out',
+    transitionType: TransitionType,
+    durationMs: number
+  ) => Promise<void>;
+  removeTransition: (clipId: string, position: 'in' | 'out') => Promise<void>;
+  setKeyframe: (clipId: string, keyframe: Keyframe) => Promise<void>;
+  deleteKeyframe: (clipId: string, property: KeyframeProperty, timeMs: number) => Promise<void>;
+
+  // Export (M4 UI-only)
+  startExport: (settings: ExportSettings) => Promise<void>;
+  cancelExport: () => Promise<void>;
+  setShowExportModal: (open: boolean) => void;
+  setExportProgress: (progress: ExportProgress | null) => void;
 
   // History & Transport
   undo: () => Promise<void>;
@@ -149,6 +177,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
     activeLeftTab: 'media',
     showMcpModal: false,
     showAiDrawer: false,
+    showExportModal: false,
+    exportProgress: null,
     detectedSilences: {},
     isDetectingSilence: false,
     toast: null,
@@ -542,6 +572,92 @@ export const useEditorStore = create<EditorState>((set, get) => {
       set({ selectedClipId: null });
       notify(`Auto-cut ${segments.length} silent region${segments.length === 1 ? '' : 's'}`);
     },
+
+    updateClipTransform: async (clipId, transform) => {
+      await runCmd({ type: 'setClipTransform', clipId, transform });
+    },
+
+    updateClipColor: async (clipId, color) => {
+      await runCmd({ type: 'setClipColor', clipId, color });
+    },
+
+    addTransition: async (clipId, position, transitionType, durationMs) => {
+      await runCmd({
+        type: 'addTransition',
+        clipId,
+        position,
+        transitionType,
+        durationMs: Math.max(100, Math.round(durationMs)),
+      });
+    },
+
+    removeTransition: async (clipId, position) => {
+      await runCmd({ type: 'removeTransition', clipId, position });
+    },
+
+    setKeyframe: async (clipId, keyframe) => {
+      await runCmd({ type: 'setKeyframe', clipId, keyframe });
+    },
+
+    deleteKeyframe: async (clipId, property, timeMs) => {
+      await runCmd({ type: 'deleteKeyframe', clipId, property, timeMs });
+    },
+
+    startExport: async (settings) => {
+      const totalMs = Math.max(1000, getProjectDurationMs(get().project));
+      set({
+        exportProgress: {
+          percent: 0,
+          currentMs: 0,
+          totalMs,
+          status: 'running',
+          outputPath: settings.outputPath,
+          error: null,
+        },
+      });
+      try {
+        const outputPath = await bridge.startExport(settings);
+        if (!bridge.isTauriRuntime()) {
+          set({
+            exportProgress: {
+              percent: 100,
+              currentMs: totalMs,
+              totalMs,
+              status: 'done',
+              outputPath,
+              error: null,
+            },
+          });
+        }
+      } catch (err) {
+        set({
+          exportProgress: {
+            percent: 0,
+            currentMs: 0,
+            totalMs,
+            status: 'error',
+            outputPath: settings.outputPath,
+            error: String(err),
+          },
+        });
+      }
+    },
+
+    cancelExport: async () => {
+      try {
+        await bridge.cancelExport();
+        set((s) =>
+          s.exportProgress
+            ? { exportProgress: { ...s.exportProgress, status: 'cancelled' } }
+            : {}
+        );
+      } catch (err) {
+        notify(`Cancel export failed: ${String(err)}`);
+      }
+    },
+
+    setShowExportModal: (open) => set({ showExportModal: open }),
+    setExportProgress: (progress) => set({ exportProgress: progress }),
 
     undo: async () => {
       const project = await bridge.undo();
