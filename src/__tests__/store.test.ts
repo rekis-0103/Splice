@@ -93,4 +93,42 @@ describe('useEditorStore actions', () => {
       muted: true,
     });
   });
+
+  it('places video, audio, and text freely at arbitrary timestamps and auto-creates tracks on __new__', async () => {
+    const videoAsset = await importMedia('C:\\videos\\clip_a.mp4');
+    const audioAsset = await importMedia('C:\\audio\\bgm.mp3');
+    await useEditorStore.getState().init();
+
+    // Place video at 12500ms on a brand-new video track
+    await useEditorStore.getState().addAssetToTimeline(videoAsset, 12500, '__new__');
+    // Place audio at 5200ms on a brand-new audio track
+    await useEditorStore.getState().addAssetToTimeline(audioAsset, 5200, '__new__');
+    // Place text at 7800ms on a brand-new text track
+    await useEditorStore.getState().addTextClip('Free Placed Title', {
+      timelineStartMs: 7800,
+      trackId: '__new__',
+      durationMs: 2500,
+    });
+
+    const proj = useEditorStore.getState().project;
+    const videoTracks = proj.tracks.filter((t) => t.trackType === 'video');
+    const audioTracks = proj.tracks.filter((t) => t.trackType === 'audio');
+    const textTracks = proj.tracks.filter((t) => t.trackType === 'text');
+
+    expect(videoTracks).toHaveLength(2);
+    expect(videoTracks[1].clips[0].timelineStartMs).toBe(12500);
+    expect(audioTracks).toHaveLength(2);
+    expect(audioTracks[1].clips[0].timelineStartMs).toBe(5200);
+    expect(textTracks).toHaveLength(2);
+    expect(textTracks[1].clips[0].timelineStartMs).toBe(7800);
+
+    // Move existing video clip to another newly auto-created video track at 22000ms
+    const movedId = videoTracks[1].clips[0].id;
+    await useEditorStore.getState().moveClip(movedId, 22000, '__new__');
+    const afterMove = useEditorStore.getState().project;
+    const vTracksAfter = afterMove.tracks.filter((t) => t.trackType === 'video');
+    expect(vTracksAfter).toHaveLength(3);
+    expect(vTracksAfter[2].clips[0].id).toBe(movedId);
+    expect(vTracksAfter[2].clips[0].timelineStartMs).toBe(22000);
+  });
 });

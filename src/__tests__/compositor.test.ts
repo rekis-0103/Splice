@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { computeClipGainAtTime, getActiveClipsAtTime } from '../utils/compositor';
+import {
+  computeClipGainAtTime,
+  getActiveAudibleClipsAtTime,
+  getActiveClipsAtTime,
+} from '../utils/compositor';
 import {
   createEmptyProject,
   defaultAudioSettings,
@@ -73,5 +77,21 @@ describe('compositor helpers', () => {
     // Muted clip -> 0
     const mutedClip = makeClip({ audio: { volume: 1.5, muted: true, fadeInMs: 0, fadeOutMs: 0 } });
     expect(computeClipGainAtTime(mutedClip, false, 1000)).toBe(0);
+  });
+
+  it('includes dedicated audio track clips in audible playback list while respecting track mute', () => {
+    const project = createEmptyProject();
+    project.tracks[0].clips.push(
+      makeClip({ id: 'v1', assetId: 'asset-v1', timelineStartMs: 0, sourceOutMs: 5000 })
+    );
+    project.tracks[1].clips.push(
+      makeClip({ id: 'a1', assetId: 'asset-a1', timelineStartMs: 1000, sourceOutMs: 4000 })
+    );
+
+    const audible = getActiveAudibleClipsAtTime(project, 2000);
+    expect(audible.map((a) => a.clip.id)).toEqual(['v1', 'a1']);
+
+    project.tracks[1].muted = true;
+    expect(getActiveAudibleClipsAtTime(project, 2000).map((a) => a.clip.id)).toEqual(['v1']);
   });
 });
