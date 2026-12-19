@@ -1,18 +1,23 @@
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::State;
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use splice_core::{
     compute_audio_levels, detect_silence, export_project_srt, parse_srt, AudioSettings, Clip,
-    Command, MediaType, TextOverlay, TimelineEngine, TrackType,
+    Command, EasingType, Keyframe, KeyframeProperty, MediaType, TextOverlay, TimelineEngine,
+    TrackType, TransitionType,
 };
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio_util::io::ReaderStream;
 use tower_http::cors::CorsLayer;
 
 use crate::commands::import_media_internal;
@@ -24,6 +29,8 @@ const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 /// Security denylist: Splice MCP strictly forbids video export, rendering, and disk file deletion.
 const FORBIDDEN_TOOLS: &[&str] = &[
     "export_video",
+    "start_export",
+    "cancel_export",
     "render_video",
     "render",
     "delete_file",
@@ -78,6 +85,7 @@ struct JsonRpcRequest {
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/health", get(health_handler))
+        .route("/api/media/{asset_id}", get(media_stream_handler))
         .route("/api/mcp/call", post(mcp_call_handler))
         .route("/mcp", post(mcp_jsonrpc_handler))
         .layer(CorsLayer::permissive())
@@ -102,6 +110,144 @@ async fn health_handler(State(state): State<Arc<AppState>>) -> Json<Value> {
         "app": "splice",
         "port": state.mcp_port
     }))
+}
+
+fn content_type_for_path(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("mp4") | Some("m4v") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mov") => "video/quicktime",
+        Some("mkv") => "video/x-matroska",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("m4a") | Some("aac") => "audio/mp4",
+        Some("ogg") => "audio/ogg",
+        Some("flac") => "audio/flac",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        _ => "application/octet-stream",
+    }
+}
+
+fn parse_byte_range(range_header: &str, total_len: u64) -> Option<(u64, u64)> {
+    if total_len == 0 {
+        return None;
+    }
+    let spec = range_header.trim().strip_prefix("bytes=")?;
+    let first_range = spec.split(',').next()?.trim();
+    let (start_str, end_str) = first_range.split_once('-')?;
+
+    if start_str.is_empty() {
+        // Suffix byte range: bytes=-500
+        let suffix: u64 = end_str.trim().parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total_len.saturating_sub(suffix);
+        return Some((start, total_len - 1));
+    }
+
+    let start: u64 = start_str.trim().parse().ok()?;
+    if start >= total_len {
+        return None;
+    }
+
+    let end = if end_str.trim().is_empty() {
+        total_len - 1
+    } else {
+        let parsed_end: u64 = end_str.trim().parse().ok()?;
+        parsed_end.min(total_len - 1)
+    };
+
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
+async fn media_stream_handler(
+    State(state): State<Arc<AppState>>,
+    AxumPath(asset_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let file_path = {
+        let Ok(engine) = state.engine.lock() else {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "Engine lock poisoned").into_response();
+        };
+        let Some(asset) = engine.find_asset(&asset_id) else {
+            return (StatusCode::NOT_FOUND, format!("Asset not found: {asset_id}")).into_response();
+        };
+        if let Some(proxy) = asset.proxy_path.as_deref().filter(|p| !p.trim().is_empty()) {
+            let proxy_pb = PathBuf::from(proxy);
+            if proxy_pb.exists() {
+                proxy_pb
+            } else {
+                PathBuf::from(&asset.path)
+            }
+        } else {
+            PathBuf::from(&asset.path)
+        }
+    };
+
+    let Ok(mut file) = tokio::fs::File::open(&file_path).await else {
+        return (
+            StatusCode::NOT_FOUND,
+            format!("Media file not found on disk: {}", file_path.display()),
+        )
+            .into_response();
+    };
+
+    let Ok(meta) = file.metadata().await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to read file metadata").into_response();
+    };
+    let total_len = meta.len();
+    let mime = content_type_for_path(&file_path);
+
+    if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        let Some((start, end)) = parse_byte_range(range_val, total_len) else {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
+                .header(header::ACCEPT_RANGES, "bytes")
+                .body(Body::empty())
+                .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response());
+        };
+
+        let chunk_len = end - start + 1;
+        if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to seek media file").into_response();
+        }
+        let limited = file.take(chunk_len);
+        let stream = ReaderStream::new(limited);
+
+        return Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(
+                header::CONTENT_RANGE,
+                format!("bytes {start}-{end}/{total_len}"),
+            )
+            .header(header::CONTENT_LENGTH, chunk_len.to_string())
+            .body(Body::from_stream(stream))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
+    let stream = ReaderStream::new(file);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, total_len.to_string())
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn mcp_call_handler(
@@ -568,6 +714,152 @@ fn build_mutating_command(
                 summary,
             ))
         }
+        "set_clip_transform" => {
+            let clip_id = req_str(args, "clip_id")?.to_string();
+            let (_, existing_clip) = engine
+                .find_clip(&clip_id)
+                .ok_or_else(|| format!("Clip not found: {clip_id}"))?;
+            let mut transform = existing_clip.transform.clone();
+
+            if let Some(x) = opt_f64(args, "x") {
+                transform.x = x as f32;
+            }
+            if let Some(y) = opt_f64(args, "y") {
+                transform.y = y as f32;
+            }
+            if let Some(sx) = opt_f64(args, "scale_x") {
+                transform.scale_x = sx as f32;
+            }
+            if let Some(sy) = opt_f64(args, "scale_y") {
+                transform.scale_y = sy as f32;
+            }
+            if let Some(rot) = opt_f64(args, "rotation") {
+                transform.rotation = rot as f32;
+            }
+            if let Some(op) = opt_f64(args, "opacity") {
+                transform.opacity = (op as f32).clamp(0.0, 1.0);
+            }
+
+            let summary = format!("Updated transform on clip {clip_id}");
+            Ok((
+                Command::SetClipTransform { clip_id, transform },
+                summary,
+            ))
+        }
+        "set_clip_color" => {
+            let clip_id = req_str(args, "clip_id")?.to_string();
+            let (_, existing_clip) = engine
+                .find_clip(&clip_id)
+                .ok_or_else(|| format!("Clip not found: {clip_id}"))?;
+            let mut color = existing_clip.color.clone();
+
+            if let Some(b) = opt_f64(args, "brightness") {
+                color.brightness = (b as f32).clamp(-1.0, 1.0);
+            }
+            if let Some(c) = opt_f64(args, "contrast") {
+                color.contrast = (c as f32).clamp(0.0, 3.0);
+            }
+            if let Some(s) = opt_f64(args, "saturation") {
+                color.saturation = (s as f32).clamp(0.0, 3.0);
+            }
+
+            let summary = format!("Updated color grading on clip {clip_id}");
+            Ok((Command::SetClipColor { clip_id, color }, summary))
+        }
+        "add_transition" => {
+            let clip_id = req_str(args, "clip_id")?.to_string();
+            let position = req_str(args, "position")?.to_string();
+            if position != "in" && position != "out" {
+                return Err(format!(
+                    "Invalid transition position '{position}'; expected 'in' or 'out'"
+                ));
+            }
+            let transition_type_val = args
+                .get("transition_type")
+                .cloned()
+                .ok_or_else(|| "Missing required argument 'transition_type'".to_string())?;
+            let transition_type: TransitionType = serde_json::from_value(transition_type_val)
+                .map_err(|e| format!("Invalid transition_type: {e}"))?;
+            let duration_ms = req_u64(args, "duration_ms")?;
+
+            let summary = format!(
+                "Added {transition_type:?} {position}-transition ({duration_ms}ms) on clip {clip_id}"
+            );
+            Ok((
+                Command::AddTransition {
+                    clip_id,
+                    position,
+                    transition_type,
+                    duration_ms,
+                },
+                summary,
+            ))
+        }
+        "remove_transition" => {
+            let clip_id = req_str(args, "clip_id")?.to_string();
+            let position = req_str(args, "position")?.to_string();
+            if position != "in" && position != "out" {
+                return Err(format!(
+                    "Invalid transition position '{position}'; expected 'in' or 'out'"
+                ));
+            }
+            let summary = format!("Removed {position}-transition from clip {clip_id}");
+            Ok((Command::RemoveTransition { clip_id, position }, summary))
+        }
+        "set_keyframe" => {
+            let clip_id = req_str(args, "clip_id")?.to_string();
+            let prop_val = args
+                .get("property")
+                .cloned()
+                .ok_or_else(|| "Missing required argument 'property'".to_string())?;
+            let property: KeyframeProperty = serde_json::from_value(prop_val)
+                .map_err(|e| format!("Invalid keyframe property: {e}"))?;
+            let time_ms = req_u64(args, "time_ms")?;
+            let value = req_f64(args, "value")? as f32;
+            let easing: EasingType = match args.get("easing") {
+                Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+                    .map_err(|e| format!("Invalid easing: {e}"))?,
+                _ => EasingType::Linear,
+            };
+
+            let summary = format!(
+                "Set keyframe {property:?}={value} at {time_ms}ms on clip {clip_id}"
+            );
+            Ok((
+                Command::SetKeyframe {
+                    clip_id,
+                    keyframe: Keyframe {
+                        time_ms,
+                        property,
+                        value,
+                        easing,
+                    },
+                },
+                summary,
+            ))
+        }
+        "delete_keyframe" => {
+            let clip_id = req_str(args, "clip_id")?.to_string();
+            let prop_val = args
+                .get("property")
+                .cloned()
+                .ok_or_else(|| "Missing required argument 'property'".to_string())?;
+            let property: KeyframeProperty = serde_json::from_value(prop_val)
+                .map_err(|e| format!("Invalid keyframe property: {e}"))?;
+            let time_ms = req_u64(args, "time_ms")?;
+
+            let summary = format!(
+                "Deleted keyframe {property:?} at {time_ms}ms on clip {clip_id}"
+            );
+            Ok((
+                Command::DeleteKeyframe {
+                    clip_id,
+                    property,
+                    time_ms,
+                },
+                summary,
+            ))
+        }
         _ => Err(format!("Tool '{tool}' is not a supported mutating edit")),
     }
 }
@@ -957,7 +1249,13 @@ pub async fn dispatch_tool(
         | "update_text_overlay"
         | "import_srt"
         | "set_clip_audio"
-        | "detach_audio" => {
+        | "detach_audio"
+        | "set_clip_transform"
+        | "set_clip_color"
+        | "add_transition"
+        | "remove_transition"
+        | "set_keyframe"
+        | "delete_keyframe" => {
             let exec_result = {
                 let Ok(mut engine) = state.engine.lock() else {
                     return McpCallResponse::err("Timeline engine lock poisoned");
@@ -1405,6 +1703,110 @@ pub fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "set_clip_transform",
+            "description": "Update a clip's spatial transform (position x/y, scale_x/scale_y, rotation degrees, opacity 0..1).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "clip_id": { "type": "string" },
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "scale_x": { "type": "number", "minimum": 0.01, "maximum": 10.0 },
+                    "scale_y": { "type": "number", "minimum": 0.01, "maximum": 10.0 },
+                    "rotation": { "type": "number" },
+                    "opacity": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+                },
+                "required": ["clip_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "set_clip_color",
+            "description": "Adjust a clip's color grading (brightness -1..1, contrast 0..3, saturation 0..3).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "clip_id": { "type": "string" },
+                    "brightness": { "type": "number", "minimum": -1.0, "maximum": 1.0 },
+                    "contrast": { "type": "number", "minimum": 0.0, "maximum": 3.0 },
+                    "saturation": { "type": "number", "minimum": 0.0, "maximum": 3.0 }
+                },
+                "required": ["clip_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "add_transition",
+            "description": "Add an in or out transition effect to a clip.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "clip_id": { "type": "string" },
+                    "position": { "type": "string", "enum": ["in", "out"] },
+                    "transition_type": {
+                        "type": "string",
+                        "enum": ["crossfade", "dissolve", "wipeLeft", "wipeRight", "slideLeft", "slideRight"]
+                    },
+                    "duration_ms": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["clip_id", "position", "transition_type", "duration_ms"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "remove_transition",
+            "description": "Remove an in or out transition from a clip.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "clip_id": { "type": "string" },
+                    "position": { "type": "string", "enum": ["in", "out"] }
+                },
+                "required": ["clip_id", "position"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "set_keyframe",
+            "description": "Insert or update a clip-local keyframe for a transform, color, or volume property.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "clip_id": { "type": "string" },
+                    "property": {
+                        "type": "string",
+                        "enum": ["x", "y", "scaleX", "scaleY", "rotation", "opacity", "brightness", "contrast", "saturation", "volume"]
+                    },
+                    "time_ms": { "type": "integer", "minimum": 0 },
+                    "value": { "type": "number" },
+                    "easing": {
+                        "type": "string",
+                        "enum": ["linear", "easeIn", "easeOut", "easeInOut"],
+                        "default": "linear"
+                    }
+                },
+                "required": ["clip_id", "property", "time_ms", "value"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "delete_keyframe",
+            "description": "Delete a keyframe on a clip at a specific property and clip-local time_ms.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "clip_id": { "type": "string" },
+                    "property": {
+                        "type": "string",
+                        "enum": ["x", "y", "scaleX", "scaleY", "rotation", "opacity", "brightness", "contrast", "saturation", "volume"]
+                    },
+                    "time_ms": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["clip_id", "property", "time_ms"],
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -1603,7 +2005,15 @@ mod tests {
         let state = AppState::new_for_test();
         let router = build_router(state);
 
-        for forbidden in ["export_video", "render", "render_video", "delete_file", "unknown_tool"] {
+        for forbidden in [
+            "export_video",
+            "start_export",
+            "cancel_export",
+            "render",
+            "render_video",
+            "delete_file",
+            "unknown_tool",
+        ] {
             let (status, res) = post_json(
                 &router,
                 "/api/mcp/call",
@@ -1615,7 +2025,7 @@ mod tests {
             assert!(res["error"].as_str().is_some());
         }
 
-        // Also verify tools/list over /mcp has zero export/delete tools
+        // Also verify tools/list over /mcp has 29 tools and zero export/delete tools
         let (status, rpc) = post_json(
             &router,
             "/mcp",
@@ -1628,7 +2038,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         let tools = rpc["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 23);
+        assert_eq!(tools.len(), 29);
         for t in tools {
             let name = t["name"].as_str().unwrap();
             assert!(!is_forbidden_tool(name), "Forbidden tool leaked: {name}");
@@ -1706,6 +2116,8 @@ mod tests {
                 });
             }
         }
+
+        fn emit_export_progress(&self, _progress: &crate::state::ExportProgress) {}
     }
 
     #[tokio::test]
@@ -1750,5 +2162,215 @@ mod tests {
         let meta: Value =
             serde_json::from_str(sb_res["content"][1]["text"].as_str().unwrap()).unwrap();
         assert_eq!(meta["timestampsMs"].as_array().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn milestone3_transform_color_transitions_and_keyframes_via_mcp() {
+        let state = AppState::new_for_test();
+        let asset_id = seed_video_asset(&state);
+        let router = build_router(state.clone());
+
+        let (_, add_res) = post_json(
+            &router,
+            "/api/mcp/call",
+            json!({
+                "tool": "add_clip",
+                "arguments": { "asset_id": asset_id, "timeline_start_ms": 0 }
+            }),
+        )
+        .await;
+        assert_eq!(add_res["ok"], true);
+        let add_payload: Value =
+            serde_json::from_str(add_res["content"][0]["text"].as_str().unwrap()).unwrap();
+        let clip_id = add_payload["createdIds"][0].as_str().unwrap().to_string();
+
+        // Transform
+        let (_, tr_res) = post_json(
+            &router,
+            "/api/mcp/call",
+            json!({
+                "tool": "set_clip_transform",
+                "arguments": { "clip_id": clip_id, "x": 120.0, "scale_x": 1.25, "opacity": 0.8 }
+            }),
+        )
+        .await;
+        assert_eq!(tr_res["ok"], true);
+
+        // Color
+        let (_, col_res) = post_json(
+            &router,
+            "/api/mcp/call",
+            json!({
+                "tool": "set_clip_color",
+                "arguments": { "clip_id": clip_id, "brightness": 0.15, "contrast": 1.2, "saturation": 1.1 }
+            }),
+        )
+        .await;
+        assert_eq!(col_res["ok"], true);
+
+        // Add & remove transition
+        let (_, add_trans) = post_json(
+            &router,
+            "/api/mcp/call",
+            json!({
+                "tool": "add_transition",
+                "arguments": {
+                    "clip_id": clip_id,
+                    "position": "in",
+                    "transition_type": "crossfade",
+                    "duration_ms": 500
+                }
+            }),
+        )
+        .await;
+        assert_eq!(add_trans["ok"], true);
+
+        // Keyframe set & delete
+        let (_, set_kf) = post_json(
+            &router,
+            "/api/mcp/call",
+            json!({
+                "tool": "set_keyframe",
+                "arguments": {
+                    "clip_id": clip_id,
+                    "property": "opacity",
+                    "time_ms": 1000,
+                    "value": 0.5,
+                    "easing": "easeInOut"
+                }
+            }),
+        )
+        .await;
+        assert_eq!(set_kf["ok"], true);
+
+        {
+            let engine = state.engine.lock().unwrap();
+            let (_, clip) = engine.find_clip(&clip_id).unwrap();
+            assert!((clip.transform.x - 120.0).abs() < 1e-4);
+            assert!((clip.transform.opacity - 0.8).abs() < 1e-4);
+            assert!((clip.color.contrast - 1.2).abs() < 1e-4);
+            assert!(clip.transition_in.is_some());
+            assert_eq!(clip.keyframes.len(), 1);
+        }
+
+        let (_, del_kf) = post_json(
+            &router,
+            "/api/mcp/call",
+            json!({
+                "tool": "delete_keyframe",
+                "arguments": { "clip_id": clip_id, "property": "opacity", "time_ms": 1000 }
+            }),
+        )
+        .await;
+        assert_eq!(del_kf["ok"], true);
+
+        let (_, rm_trans) = post_json(
+            &router,
+            "/api/mcp/call",
+            json!({
+                "tool": "remove_transition",
+                "arguments": { "clip_id": clip_id, "position": "in" }
+            }),
+        )
+        .await;
+        assert_eq!(rm_trans["ok"], true);
+
+        {
+            let engine = state.engine.lock().unwrap();
+            let (_, clip) = engine.find_clip(&clip_id).unwrap();
+            assert!(clip.transition_in.is_none());
+            assert!(clip.keyframes.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn media_endpoint_supports_http_206_range_and_200_ok() {
+        let state = AppState::new_for_test();
+        let temp_dir = std::env::temp_dir().join(format!(
+            "splice-media-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let sample_path = temp_dir.join("clip [with brackets].mp4");
+        let payload: Vec<u8> = (0u8..100u8).collect();
+        std::fs::write(&sample_path, &payload).unwrap();
+
+        let asset = MediaAsset {
+            id: "asset-range-1".to_string(),
+            name: "clip [with brackets].mp4".to_string(),
+            path: sample_path.to_string_lossy().to_string(),
+            proxy_path: None,
+            media_type: MediaType::Video,
+            duration_ms: 1000,
+            width: Some(1280),
+            height: Some(720),
+            fps: Some(30.0),
+            has_audio: false,
+            waveform_peaks: Vec::new(),
+        };
+        {
+            let mut engine = state.engine.lock().unwrap();
+            engine.execute(Command::AddAsset { asset }).unwrap();
+        }
+
+        let router = build_router(state);
+
+        // 1. 206 Partial Content
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/media/asset-range-1")
+            .header(header::RANGE, "bytes=10-19")
+            .body(Body::empty())
+            .unwrap();
+        let resp = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "video/mp4"
+        );
+        assert_eq!(
+            resp.headers().get(header::ACCEPT_RANGES).unwrap(),
+            "bytes"
+        );
+        assert_eq!(
+            resp.headers().get(header::CONTENT_RANGE).unwrap(),
+            "bytes 10-19/100"
+        );
+        assert_eq!(resp.headers().get(header::CONTENT_LENGTH).unwrap(), "10");
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], &payload[10..20]);
+
+        // 2. Full 200 OK without Range header
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/media/asset-range-1")
+            .body(Body::empty())
+            .unwrap();
+        let resp = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers().get(header::CONTENT_LENGTH).unwrap(), "100");
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], &payload[..]);
+
+        // 3. Unsatisfiable range -> 416
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/media/asset-range-1")
+            .header(header::RANGE, "bytes=500-600")
+            .body(Body::empty())
+            .unwrap();
+        let resp = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+
+        // 4. Missing asset -> 404
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/media/nonexistent")
+            .body(Body::empty())
+            .unwrap();
+        let resp = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

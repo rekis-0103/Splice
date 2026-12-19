@@ -14,6 +14,7 @@ pub const EVENT_AI_ACTIVITY: &str = "splice://ai-activity";
 pub const EVENT_SEEK_PLAYHEAD: &str = "splice://seek-playhead";
 pub const EVENT_CAPTURE_FRAME: &str = "splice://capture-frame";
 pub const EVENT_CAPTURE_STORYBOARD: &str = "splice://capture-storyboard";
+pub const EVENT_EXPORT_PROGRESS: &str = "splice://export-progress";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,12 +79,24 @@ pub struct HistoryStatus {
     pub redo_count: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportProgress {
+    pub percent: f32,
+    pub current_ms: u64,
+    pub total_ms: u64,
+    pub status: String,
+    pub output_path: String,
+    pub error: Option<String>,
+}
+
 pub trait EventSink: Send + Sync {
     fn emit_state_updated(&self, project: &Project);
     fn emit_ai_activity(&self, entry: &AiActivityEntry);
     fn emit_seek_playhead(&self, timestamp_ms: u64);
     fn emit_capture_frame(&self, req: &CaptureFrameRequest);
     fn emit_capture_storyboard(&self, req: &CaptureStoryboardRequest);
+    fn emit_export_progress(&self, progress: &ExportProgress);
 }
 
 pub struct TauriEventSink {
@@ -118,6 +131,10 @@ impl EventSink for TauriEventSink {
     fn emit_capture_storyboard(&self, req: &CaptureStoryboardRequest) {
         let _ = self.app.emit(EVENT_CAPTURE_STORYBOARD, req);
     }
+
+    fn emit_export_progress(&self, progress: &ExportProgress) {
+        let _ = self.app.emit(EVENT_EXPORT_PROGRESS, progress);
+    }
 }
 
 #[derive(Default)]
@@ -129,6 +146,7 @@ impl EventSink for NoopEventSink {
     fn emit_seek_playhead(&self, _timestamp_ms: u64) {}
     fn emit_capture_frame(&self, _req: &CaptureFrameRequest) {}
     fn emit_capture_storyboard(&self, _req: &CaptureStoryboardRequest) {}
+    fn emit_export_progress(&self, _progress: &ExportProgress) {}
 }
 
 pub type CaptureSender = oneshot::Sender<Result<FrameCaptureResponse, String>>;
@@ -139,6 +157,7 @@ pub struct AppState {
     pub mcp_port: u16,
     pub mcp_running: AtomicBool,
     pub pending_captures: Mutex<HashMap<String, CaptureSender>>,
+    pub export_cancel: Mutex<Option<oneshot::Sender<()>>>,
     pub events: Arc<dyn EventSink>,
 }
 
@@ -150,6 +169,7 @@ impl AppState {
             mcp_port,
             mcp_running: AtomicBool::new(false),
             pending_captures: Mutex::new(HashMap::new()),
+            export_cancel: Mutex::new(None),
             events,
         }
     }

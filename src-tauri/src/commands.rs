@@ -1,12 +1,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use splice_core::export::ExportSettings;
 use splice_core::{
     detect_silence, export_project_srt, extract_waveform_peaks, parse_srt, probe_media, Command,
     MediaAsset, Project, ProjectSettings, SilenceSegment, TimelineEngine,
 };
 use tauri::State;
 
+use crate::export_runner::{cancel_export_task, start_export_task};
 use crate::state::{AiActivityEntry, AppState, FrameCaptureResponse, HistoryStatus, McpStatus};
 
 const DEFAULT_WAVEFORM_BUCKETS: usize = 200;
@@ -279,4 +281,19 @@ pub fn submit_frame_capture(
         height,
         error,
     })
+}
+
+/// UI-only FFmpeg export command. Intentionally NEVER exposed to MCP.
+#[tauri::command]
+pub async fn start_export(
+    state: State<'_, Arc<AppState>>,
+    settings: ExportSettings,
+) -> Result<String, String> {
+    start_export_task(state.inner().clone(), settings).await
+}
+
+/// UI-only FFmpeg export cancellation command. Intentionally NEVER exposed to MCP.
+#[tauri::command]
+pub fn cancel_export(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    cancel_export_task(state.inner())
 }

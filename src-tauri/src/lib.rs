@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod export_runner;
 pub mod mcp_server;
 pub mod state;
 
@@ -48,6 +49,8 @@ pub fn run() {
             commands::get_mcp_status,
             commands::get_ai_activity,
             commands::submit_frame_capture,
+            commands::start_export,
+            commands::cancel_export,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Splice Tauri application");
