@@ -18,7 +18,7 @@ export interface ActiveClipItem {
   sourceTimeMs: number;
 }
 
-export type MediaElementMap = Map<string, HTMLVideoElement | HTMLImageElement>;
+export type MediaElementMap = Map<string, HTMLVideoElement | HTMLImageElement | HTMLAudioElement>;
 
 export interface TransitionVisualState {
   alphaMultiplier: number;
@@ -167,11 +167,13 @@ export function evaluateTransitionState(
 
 /**
  * Returns all visible/active clips at `timeMs` across non-muted tracks,
- * ordered bottom-to-top (video tracks first, then text tracks on top).
+ * ordered bottom-to-top (visual video/image clips first, then text overlays on top).
+ * Works regardless of which track a clip is placed on (universal multi-layer timeline).
  */
 export function getActiveClipsAtTime(project: Project, timeMs: number): ActiveClipItem[] {
   const videoClips: ActiveClipItem[] = [];
   const textClips: ActiveClipItem[] = [];
+  const assetTypeById = new Map(project.assets.map((a) => [a.id, a.mediaType]));
 
   for (const track of project.tracks) {
     if (track.muted) continue;
@@ -183,16 +185,46 @@ export function getActiveClipsAtTime(project: Project, timeMs: number): ActiveCl
         const speed = clip.speed > 0 ? clip.speed : 1;
         const sourceTimeMs = clip.sourceInMs + clipLocalMs * speed;
         const item: ActiveClipItem = { track, clip, clipLocalMs, sourceTimeMs };
-        if (track.trackType === 'video') {
-          videoClips.push(item);
-        } else if (track.trackType === 'text' || clip.text) {
+        const mediaType = clip.assetId ? assetTypeById.get(clip.assetId) : undefined;
+        if (clip.text) {
           textClips.push(item);
+        } else if (mediaType === 'audio') {
+          // Pure audio clips are handled by getActiveAudibleClipsAtTime
+          continue;
+        } else if (mediaType === 'video' || mediaType === 'image' || track.trackType === 'video') {
+          videoClips.push(item);
         }
       }
     }
   }
 
   return [...videoClips, ...textClips];
+}
+
+/**
+ * Returns all audible clips (video clips with audio and standalone audio clips)
+ * active at `timeMs` across all non-muted tracks, regardless of track type.
+ */
+export function getActiveAudibleClipsAtTime(project: Project, timeMs: number): ActiveClipItem[] {
+  const audible: ActiveClipItem[] = [];
+  const assetById = new Map(project.assets.map((a) => [a.id, a]));
+  for (const track of project.tracks) {
+    if (track.muted) continue;
+    for (const clip of track.clips) {
+      if (!clip.assetId || clip.text) continue;
+      const asset = assetById.get(clip.assetId);
+      if (asset && asset.mediaType === 'image') continue;
+      const start = clip.timelineStartMs;
+      const end = getClipEndMs(clip);
+      if (timeMs >= start && timeMs < end) {
+        const clipLocalMs = timeMs - start;
+        const speed = clip.speed > 0 ? clip.speed : 1;
+        const sourceTimeMs = clip.sourceInMs + clipLocalMs * speed;
+        audible.push({ track, clip, clipLocalMs, sourceTimeMs });
+      }
+    }
+  }
+  return audible;
 }
 
 /**
@@ -262,9 +294,9 @@ export function renderFrameToCanvas(
     return;
   }
 
-  // Draw video/image clips first
-  for (const { track, clip, clipLocalMs } of activeItems) {
-    if (track.trackType !== 'video') continue;
+  // Draw video/image clips first (any non-text clip from activeItems)
+  for (const { clip, clipLocalMs } of activeItems) {
+    if (clip.text) continue;
 
     const evaluatedTransform = evaluateClipTransform(clip, clipLocalMs);
     const evaluatedColor = evaluateClipColor(clip, clipLocalMs);

@@ -40,7 +40,8 @@ export interface EditorState {
   isPlaying: boolean;
   zoomPxPerSec: number;
   snapEnabled: boolean;
-  activeLeftTab: 'media' | 'subtitles';
+  timelineTool: 'select' | 'blade';
+  activeLeftTab: 'media' | 'audio' | 'text' | 'transitions';
   showMcpModal: boolean;
   showAiDrawer: boolean;
   showExportModal: boolean;
@@ -63,23 +64,42 @@ export interface EditorState {
   // Media operations
   importMediaViaDialog: () => Promise<void>;
   importMediaFromBrowserFiles: (files: FileList | File[]) => Promise<void>;
-  addAssetToTimeline: (asset: MediaAsset, startMs?: number) => Promise<void>;
+  addAssetToTimeline: (
+    asset: MediaAsset,
+    startMs?: number,
+    targetTrackId?: string | null
+  ) => Promise<void>;
 
   // Track & Clip editing
   addTrack: (trackType: TrackType) => Promise<void>;
   toggleTrackMute: (trackId: string) => Promise<void>;
   toggleTrackLock: (trackId: string) => Promise<void>;
-  moveClip: (clipId: string, newTimelineStartMs: number, targetTrackId?: string | null) => Promise<void>;
+  moveClip: (
+    clipId: string,
+    newTimelineStartMs: number,
+    targetTrackId?: string | '__new__' | null
+  ) => Promise<void>;
   trimClip: (
     clipId: string,
     opts: { newSourceInMs?: number; newSourceOutMs?: number; newTimelineStartMs?: number }
   ) => Promise<void>;
   splitAtPlayhead: () => Promise<void>;
+  splitClipAt: (clipId: string, splitAtMs: number) => Promise<void>;
+  duplicateClip: (clipId: string) => Promise<void>;
   deleteSelectedClip: () => Promise<void>;
   setClipSpeed: (clipId: string, speed: number) => Promise<void>;
 
   // Text & SRT
-  addTextClip: (content?: string) => Promise<void>;
+  addTextClip: (
+    content?: string,
+    opts?: {
+      timelineStartMs?: number;
+      trackId?: string | null;
+      durationMs?: number;
+      style?: Partial<TextOverlay>;
+      name?: string;
+    }
+  ) => Promise<void>;
   updateTextOverlay: (clipId: string, text: TextOverlay) => Promise<void>;
   importSrtContent: (srtText: string) => Promise<void>;
   exportSrt: () => Promise<void>;
@@ -115,7 +135,7 @@ export interface EditorState {
   setPlayheadMs: (ms: number, syncBackend?: boolean) => void;
   togglePlay: () => void;
   setPlaying: (playing: boolean) => void;
-  stepFrame: (direction: 1 | -1) => void;
+  stepFrame: (direction: 1 | -1, frames?: number) => void;
   jumpStart: () => void;
   jumpEnd: () => void;
 
@@ -123,7 +143,8 @@ export interface EditorState {
   selectClip: (clipId: string | null, trackId?: string | null) => void;
   setZoomPxPerSec: (zoom: number) => void;
   toggleSnap: () => void;
-  setActiveLeftTab: (tab: 'media' | 'subtitles') => void;
+  setTimelineTool: (tool: 'select' | 'blade') => void;
+  setActiveLeftTab: (tab: 'media' | 'audio' | 'text' | 'transitions') => void;
   setShowMcpModal: (open: boolean) => void;
   setShowAiDrawer: (open: boolean) => void;
   showToast: (msg: string) => void;
@@ -174,6 +195,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
     isPlaying: false,
     zoomPxPerSec: 80,
     snapEnabled: true,
+    timelineTool: 'select',
     activeLeftTab: 'media',
     showMcpModal: false,
     showAiDrawer: false,
@@ -285,24 +307,40 @@ export const useEditorStore = create<EditorState>((set, get) => {
       notify(`Imported ${list.length} file${list.length > 1 ? 's' : ''}`);
     },
 
-    addAssetToTimeline: async (asset, startMs) => {
+    addAssetToTimeline: async (asset, startMs, targetTrackId) => {
       const { project } = get();
       const desiredTrackType: TrackType = asset.mediaType === 'audio' ? 'audio' : 'video';
-      let targetTrack = project.tracks.find((t) => t.trackType === desiredTrackType && !t.locked);
+      let targetTrack: Track | undefined;
+
+      // Universal timeline: allow placing any asset on ANY unlocked track the user dropped on
+      if (targetTrackId && targetTrackId !== '__new__') {
+        const candidate = project.tracks.find((t) => t.id === targetTrackId);
+        if (candidate && !candidate.locked) {
+          targetTrack = candidate;
+        }
+      }
+
+      if (!targetTrack && targetTrackId !== '__new__') {
+        targetTrack =
+          project.tracks.find((t) => t.trackType === desiredTrackType && !t.locked) ??
+          project.tracks.find((t) => !t.locked);
+      }
+
       if (!targetTrack) {
+        const count = project.tracks.length + 1;
         await runCmd({
           type: 'addTrack',
           trackType: desiredTrackType,
-          name: desiredTrackType === 'audio' ? 'Audio' : 'Video',
+          name: `Layer ${count}`,
         });
         const refreshed = get().project;
-        targetTrack = refreshed.tracks.find((t) => t.trackType === desiredTrackType && !t.locked);
+        targetTrack = refreshed.tracks[refreshed.tracks.length - 1];
       }
       if (!targetTrack) return;
 
       const timelineStartMs =
         typeof startMs === 'number'
-          ? startMs
+          ? Math.max(0, Math.round(startMs))
           : targetTrack.clips.reduce((acc, c) => Math.max(acc, getClipEndMs(c)), 0);
 
       const newClipId =
@@ -329,7 +367,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       });
 
       const updatedTrack = updated.tracks.find((t) => t.id === targetTrack!.id);
-      const addedClip = updatedTrack?.clips[updatedTrack.clips.length - 1];
+      const addedClip = updatedTrack?.clips.find((c) => c.id === newClipId) ?? updatedTrack?.clips[updatedTrack.clips.length - 1];
       if (addedClip) {
         set({ selectedClipId: addedClip.id, selectedTrackId: targetTrack.id });
       }
@@ -356,12 +394,32 @@ export const useEditorStore = create<EditorState>((set, get) => {
     },
 
     moveClip: async (clipId, newTimelineStartMs, targetTrackId) => {
+      let resolvedTargetTrackId: string | null = targetTrackId ?? null;
+      if (targetTrackId === '__new__') {
+        const found = findClip(get().project, clipId);
+        if (!found) return;
+        const desiredType = found.track.trackType;
+        const count = get().project.tracks.filter((t) => t.trackType === desiredType).length + 1;
+        const label =
+          desiredType === 'video'
+            ? `Video ${count}`
+            : desiredType === 'audio'
+              ? `Audio ${count}`
+              : `Text ${count}`;
+        await runCmd({ type: 'addTrack', trackType: desiredType, name: label });
+        const refreshed = get().project;
+        const matching = refreshed.tracks.filter((t) => t.trackType === desiredType && !t.locked);
+        resolvedTargetTrackId = matching[matching.length - 1]?.id ?? null;
+      }
       await runCmd({
         type: 'moveClip',
         clipId,
         newStartMs: Math.max(0, Math.round(newTimelineStartMs)),
-        targetTrackId: targetTrackId ?? null,
+        targetTrackId: resolvedTargetTrackId,
       });
+      if (resolvedTargetTrackId) {
+        set({ selectedClipId: clipId, selectedTrackId: resolvedTargetTrackId });
+      }
     },
 
     trimClip: async (clipId, opts) => {
@@ -404,6 +462,60 @@ export const useEditorStore = create<EditorState>((set, get) => {
       await runCmd({ type: 'splitClip', clipId: targetClip.id, splitAtMs: tMs });
     },
 
+    splitClipAt: async (clipId, splitAtMs) => {
+      const found = findClip(get().project, clipId);
+      if (!found || found.track.locked) return;
+      const clamped = Math.round(splitAtMs);
+      if (clamped <= found.clip.timelineStartMs + 50 || clamped >= getClipEndMs(found.clip) - 50) {
+        notify('Click further inside the clip to split');
+        return;
+      }
+      await runCmd({ type: 'splitClip', clipId, splitAtMs: clamped });
+    },
+
+    duplicateClip: async (clipId) => {
+      const found = findClip(get().project, clipId);
+      if (!found || found.track.locked) return;
+      const { track, clip } = found;
+      const durMs = getClipDurationMs(clip);
+
+      // Find the earliest non-overlapping slot at or after this clip's end
+      let candidateStart = getClipEndMs(clip);
+      const sorted = [...track.clips].sort((a, b) => a.timelineStartMs - b.timelineStartMs);
+      for (const other of sorted) {
+        const otherStart = other.timelineStartMs;
+        const otherEnd = getClipEndMs(other);
+        if (candidateStart < otherEnd && candidateStart + durMs > otherStart) {
+          candidateStart = otherEnd;
+        }
+      }
+
+      const newClipId =
+        typeof crypto !== 'undefined' && 'randomUUID' in crypto
+          ? `clip-${crypto.randomUUID().slice(0, 8)}`
+          : `clip-${Math.random().toString(36).slice(2, 10)}`;
+      const updated = await runCmd({
+        type: 'addClip',
+        trackId: track.id,
+        clip: {
+          ...clip,
+          id: newClipId,
+          timelineStartMs: candidateStart,
+          audio: { ...clip.audio },
+          text: clip.text ? { ...clip.text } : null,
+          transform: { ...clip.transform },
+          color: { ...clip.color },
+          keyframes: clip.keyframes ? clip.keyframes.map((k) => ({ ...k })) : [],
+        },
+      });
+      const updatedTrack = updated.tracks.find((t) => t.id === track.id);
+      const dup = updatedTrack?.clips.find((c) => c.id === newClipId);
+      if (dup) {
+        set({ selectedClipId: dup.id, selectedTrackId: track.id });
+      }
+      notify('Duplicated clip');
+    },
+
     deleteSelectedClip: async () => {
       const { selectedClipId, project } = get();
       const found = findClip(project, selectedClipId);
@@ -416,18 +528,47 @@ export const useEditorStore = create<EditorState>((set, get) => {
       await runCmd({ type: 'setClipSpeed', clipId, speed });
     },
 
-    addTextClip: async (content = 'Studio Title') => {
+    addTextClip: async (content = 'Studio Title', opts) => {
       const { project } = get();
-      const textTrack = project.tracks.find((t) => t.trackType === 'text');
+      let resolvedTrackId: string | null = null;
+      if (opts?.trackId === '__new__') {
+        const count = project.tracks.length + 1;
+        await runCmd({ type: 'addTrack', trackType: 'text', name: `Layer ${count}` });
+        const refreshed = get().project;
+        resolvedTrackId = refreshed.tracks[refreshed.tracks.length - 1]?.id ?? null;
+      } else if (opts?.trackId) {
+        // Universal timeline: allow placing text on ANY unlocked track
+        const candidate = project.tracks.find((t) => t.id === opts.trackId && !t.locked);
+        resolvedTrackId = candidate?.id ?? null;
+      } else {
+        const textTrack =
+          project.tracks.find((t) => t.trackType === 'text' && !t.locked) ??
+          project.tracks.find((t) => !t.locked);
+        resolvedTrackId = textTrack?.id ?? null;
+      }
+
+      const startMs =
+        typeof opts?.timelineStartMs === 'number'
+          ? Math.max(0, Math.round(opts.timelineStartMs))
+          : project.playheadMs;
+      const durationMs = opts?.durationMs ?? 3000;
+      const mergedText: TextOverlay = {
+        ...defaultTextOverlay(content),
+        ...(opts?.style ?? {}),
+        content,
+      };
+
       const updated = await runCmd({
         type: 'addTextOverlay',
-        trackId: textTrack?.id ?? null,
-        timelineStartMs: project.playheadMs,
-        durationMs: 3000,
-        text: defaultTextOverlay(content),
-        name: content,
+        trackId: resolvedTrackId,
+        timelineStartMs: startMs,
+        durationMs,
+        text: mergedText,
+        name: opts?.name ?? content,
       });
-      const tTrack = updated.tracks.find((t) => t.trackType === 'text');
+      const tTrack = resolvedTrackId
+        ? updated.tracks.find((t) => t.id === resolvedTrackId)
+        : updated.tracks.find((t) => t.trackType === 'text');
       const latest = tTrack?.clips[tTrack.clips.length - 1];
       if (latest) {
         set({ selectedClipId: latest.id, selectedTrackId: tTrack?.id ?? null });
@@ -684,10 +825,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
     togglePlay: () => set((s) => ({ isPlaying: !s.isPlaying })),
     setPlaying: (playing) => set({ isPlaying: playing }),
 
-    stepFrame: (direction) => {
+    stepFrame: (direction, frames = 1) => {
       const { project } = get();
       const frameMs = Math.round(1000 / (project.settings.fps || 30));
-      const next = Math.max(0, project.playheadMs + direction * frameMs);
+      const next = Math.max(0, project.playheadMs + direction * frameMs * Math.max(1, frames));
       get().setPlayheadMs(next, true);
     },
 
@@ -707,6 +848,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
     setZoomPxPerSec: (zoom) => set({ zoomPxPerSec: Math.max(20, Math.min(240, zoom)) }),
     toggleSnap: () => set((s) => ({ snapEnabled: !s.snapEnabled })),
+    setTimelineTool: (tool) => set({ timelineTool: tool }),
     setActiveLeftTab: (tab) => set({ activeLeftTab: tab }),
     setShowMcpModal: (open) => set({ showMcpModal: open }),
     setShowAiDrawer: (open) => set({ showAiDrawer: open }),
